@@ -1,0 +1,22 @@
+// Live check against the real site. Usage: node live-smoke.js https://your-site
+const G=process.argv[2];let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
+const client=()=>{let c='';return async(p,o={})=>{const r=await fetch(G+p,{method:o.method||(o.form?'POST':'GET'),redirect:'manual',headers:{...(c?{cookie:c}:{}),...(o.form?{'content-type':'application/x-www-form-urlencoded'}:{}),...(o.headers||{})},body:o.form?new URLSearchParams(o.form).toString():undefined});const sc=r.headers.get('set-cookie');if(sc)c=sc.split(';')[0];r.t=await r.text();r.sc=sc||'';return r}};
+const tag=Date.now().toString(36),pw='correct horse battery';
+(async()=>{const A=client(),B=client(),V=client();
+ const ra=await A('/signup',{form:{email:`smoke-a-${tag}@example.test`,password:pw,name:'A',workspace:'Smoke A'}});ok(ra.status===303&&/Secure/.test(ra.sc)&&/HttpOnly/.test(ra.sc),'live sign up, cookie Secure + HttpOnly');
+ await B('/signup',{form:{email:`smoke-b-${tag}@example.test`,password:pw,name:'B',workspace:'Smoke B'}});
+ const sa=JSON.parse((await A('/dashboard/store',{form:{name:'A shop'},headers:{accept:'application/json'}})).t),sb=JSON.parse((await B('/dashboard/store',{form:{name:'B shop'},headers:{accept:'application/json'}})).t);
+ const mk=(k,o)=>fetch(G+'/v1/sessions',{method:'POST',headers:{authorization:'Bearer '+k},body:JSON.stringify({currency:'AUD',...o})}).then(r=>r.json());
+ const p=await mk(sa.key,{amount:4999,order_id:'LIVE-A-'+tag});ok(p.url&&p.url.startsWith(G),'live session created');
+ ok((await fetch(p.url).then(r=>r.text())).includes('49.99'),'live checkout page');
+ const r=await fetch(p.url,{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:'card=4242424242424242&exp=12/30&cvc=123'});ok(r.status===303,'live test card paid');
+ ok((await A('/dashboard?tab=payments')).t.includes('LIVE-A-'+tag),'owner sees the payment');
+ ok(!(await B('/dashboard?tab=payments')).t.includes('LIVE-A-'+tag),"other account does not");
+ ok((await B('/dashboard/refund',{form:{id:p.id}})).status===404,"other account cannot refund it");
+ ok((await fetch(G+`/v1/payments/${p.id}/refund`,{method:'POST',headers:{authorization:'Bearer '+sb.key}}).then(r=>r.json())).error==='not found',"other account's key cannot refund it");
+ const inv=(await A('/dashboard/invite',{form:{email:`smoke-v-${tag}@example.test`,role:'viewer'}})).t;const l=(inv.match(/signup\?invite=([a-f0-9]+)/)||[])[1];ok(!!l,'invite link');
+ await V('/signup',{form:{email:`smoke-v-${tag}@example.test`,password:pw,name:'V',invite:l}});
+ const vp=await V('/dashboard?tab=payments');ok(vp.t.includes('LIVE-A-'+tag)&&!vp.t.includes('>Refund<'),'invited viewer sees it, cannot refund');
+ ok((await V('/dashboard/refund',{form:{id:p.id}})).status===403,'viewer blocked from refund');
+ ok((await A('/dashboard/refund',{form:{id:p.id}})).status===303,'owner refund ok');
+ console.log(`\n${pass} passed, ${fail} failed`);console.log('TAG',tag);process.exit(fail?1:0)})();

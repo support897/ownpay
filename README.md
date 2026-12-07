@@ -31,3 +31,9 @@ NOT yet run on a real Shopify store: needs (1) Shopify Partners account + dev st
 3. Start with `BANK=stripe STRIPE_KEY=sk_test_... STRIPE_WHSEC=whsec_... node server.js`.
 Buyers then pay on Stripe's own page: cards, Apple Pay, Google Pay, Link show up by themselves, and card numbers never touch your server. Stripe runs renewals; your stores still get the same signed messages. Refund and cancel in your dashboard go to Stripe. Test: `node test-stripe.js`.
 Apple Pay on your own domain needs domain checking in Stripe (Settings > Payment methods > Apple Pay).
+
+## Accounts, teams and the live site (v2)
+Anyone can create an account at /signup. Each account is its own workspace: its own stores, keys, payments and subscriptions. Nothing is shared between accounts (tested).
+Roles: owner (everything), admin (stores, refunds, invites), viewer (look only). Invite people on the Team tab with a link that only works for their email.
+Storage: Cloudflare D1 (set CF_TOKEN, CF_ACCOUNT, CF_D1_ID) or a local file. Deploy: Vercel (api/index.js + vercel.json; daily cron at /api/cron needs CRON_SECRET).
+Tests: `node test.js` (43), `node test-stripe.js` (16), `node shopify-app/test.js` (13), `node live-smoke.js https://your-site` (12).

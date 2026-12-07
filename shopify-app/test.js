@@ -1,6 +1,8 @@
 const http=require('http'),{spawn}=require('child_process'),fs=require('fs'),crypto=require('crypto');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
-['shopify-state.json','tokens.json','../db.json'].forEach(f=>fs.rmSync(f,{force:true}));
+const DB='/tmp/ownpay-test-shopify.json';['shopify-state.json','tokens.json',DB].forEach(f=>fs.rmSync(f,{force:true}));
+const mkMerchant=async(G)=>{const r=await fetch(G+'/signup',{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({email:'t@t.test',password:'correct horse battery',name:'t',workspace:'Maison'})});const c=r.headers.get('set-cookie').split(';')[0];const m=await fetch(G+'/dashboard/store',{method:'POST',headers:{cookie:c,'content-type':'application/x-www-form-urlencoded',accept:'application/json'},body:'name=Maison'}).then(r=>r.json());m.cookie=c;return m};
+
 fs.writeFileSync('tokens.json',JSON.stringify({'test.myshopify.com':'shpat_test'}));
 const calls=[];
 const mock=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{const b=JSON.parse(d);const t=q.headers['x-shopify-access-token'];
@@ -8,10 +10,10 @@ const mock=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()
  const data=name==='RefundSessionResolve'?{refundSessionResolve:{refundSession:{id:b.variables.id},userErrors:[]}}
   :{[name==='PaymentSessionResolve'?'paymentSessionResolve':'paymentSessionReject']:{paymentSession:{id:b.variables.id,nextAction:{action:'REDIRECT',context:{redirectUrl:'https://test.myshopify.com/orders/thanks?'+name}}},userErrors:[]}};
  s.setHeader('content-type','application/json');s.end(JSON.stringify({data}))})}).listen(5555);
-const env={...process.env,ADMIN_KEY:'adm'};
+const env={...process.env,ADMIN_KEY:'adm',DB_FILE:DB};
 const gw=spawn('node',['server.js'],{cwd:'..',env:{...env,PORT:3444,BASE_URL:'http://localhost:3444'}});
 (async()=>{await sleep(1200);
- const m=await fetch('http://localhost:3444/v1/merchants?admin=adm',{method:'POST',body:'{"name":"Shopify Test"}'}).then(r=>r.json());
+ const m=await mkMerchant('http://localhost:3444');
  const app=spawn('node',['app.js'],{env:{...env,PORT:4444,APP_URL:'http://localhost:4444',GATEWAY:'http://localhost:3444',GATEWAY_KEY:m.key,GATEWAY_WHSEC:m.whsec,SHOPIFY_BASE:'http://localhost:5555'}});
  await sleep(800);
  const A='http://localhost:4444',H={'shopify-shop-domain':'test.myshopify.com'};
@@ -34,8 +36,8 @@ const gw=spawn('node',['server.js'],{cwd:'..',env:{...env,PORT:3444,BASE_URL:'ht
  const rf=await fetch(A+'/shopify/refund_session',{method:'POST',headers:H,body:JSON.stringify({id:'r1',gid:'gid://shopify/RefundSession/r1',payment_id:'s1',amount:'49.99',currency:'AUD'})});
  ok(rf.status===201,'refund_session answers 201');await sleep(800);
  ok(calls.some(c=>c.name==='RefundSessionResolve'&&c.vars.id.endsWith('r1')),'refundSessionResolve called');
- const dash=await fetch('http://localhost:3444/dashboard?key=adm').then(r=>r.text());ok(dash.includes('refunded'),'gateway shows payment refunded');
+ const dash=await fetch('http://localhost:3444/dashboard?tab=payments',{headers:{cookie:m.cookie}}).then(r=>r.text());ok(dash.includes('refunded'),'gateway shows payment refunded');
  const n=calls.length;await fetch(A+'/shopify/refund_session',{method:'POST',headers:H,body:JSON.stringify({id:'r1',gid:'gid://shopify/RefundSession/r1',payment_id:'s1'})});await sleep(400);
  ok(calls.length===n,'repeat refund request is idempotent');
- console.log(`\n${pass} passed, ${fail} failed`);app.kill();gw.kill();mock.close();['shopify-state.json','tokens.json','../db.json'].forEach(f=>fs.rmSync(f,{force:true}));process.exit(fail?1:0);
+ console.log(`\n${pass} passed, ${fail} failed`);app.kill();gw.kill();mock.close();['shopify-state.json','tokens.json',DB].forEach(f=>fs.rmSync(f,{force:true}));process.exit(fail?1:0);
 })();

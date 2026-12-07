@@ -1,6 +1,8 @@
 // Tests the Stripe pipe against a stand-in Stripe (no real key needed).
 const http=require('http'),crypto=require('crypto'),{spawn}=require('child_process'),fs=require('fs');
-fs.rmSync('db.json',{force:true});const sleep=ms=>new Promise(r=>setTimeout(r,ms));let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
+const DB='/tmp/ownpay-test-stripe.json';fs.rmSync(DB,{force:true});
+const mkMerchant=async(G)=>{const r=await fetch(G+'/signup',{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({email:'t@t.test',password:'correct horse battery',name:'t',workspace:'Maison'})});const c=r.headers.get('set-cookie').split(';')[0];const m=await fetch(G+'/dashboard/store',{method:'POST',headers:{cookie:c,'content-type':'application/x-www-form-urlencoded',accept:'application/json'},body:'name=Maison'}).then(r=>r.json());m.cookie=c;return m};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
 const calls=[],hooks=[];let whsec;const WH='whsec_teststripe';
 const mock=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{calls.push({m:q.method,u:q.url,auth:q.headers.authorization,b:new URLSearchParams(d)});
  s.setHeader('content-type','application/json');
@@ -8,11 +10,11 @@ const mock=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()
  s.end(JSON.stringify({id:'re_1'}))})}).listen(5666);
 const store=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{hooks.push({...JSON.parse(d),good:crypto.createHmac('sha256',whsec||'').update(d).digest('hex')===q.headers['x-signature']});s.end('ok')})}).listen(5667);
 const G='http://localhost:3666';
-const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3666,BASE_URL:G,ADMIN_KEY:'adm',BANK:'stripe',STRIPE_KEY:'sk_test_mock',STRIPE_WHSEC:WH,STRIPE_BASE:'http://localhost:5666'}});
+const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3666,BASE_URL:G,ADMIN_KEY:'adm',ALLOW_TIME_TRAVEL:'1',DB_FILE:DB,BANK:'stripe',STRIPE_KEY:'sk_test_mock',STRIPE_WHSEC:WH,STRIPE_BASE:'http://localhost:5666'}});
 const evt=(type,obj,id='evt_'+Math.random(),t=Math.floor(Date.now()/1000),secret=WH)=>{const raw=JSON.stringify({id,type,data:{object:obj}});const sig=crypto.createHmac('sha256',secret).update(`${t}.${raw}`).digest('hex');
  return fetch(G+'/bank/webhook',{method:'POST',headers:{'stripe-signature':`t=${t},v1=${sig}`},body:raw})};
 (async()=>{await sleep(1200);
- const m=await fetch(G+'/v1/merchants?admin=adm',{method:'POST',body:'{"name":"Maison"}'}).then(r=>r.json());whsec=m.whsec;const H={authorization:'Bearer '+m.key};
+ const m=await mkMerchant(G);whsec=m.whsec;const H={authorization:'Bearer '+m.key};
  const mk=o=>fetch(G+'/v1/sessions',{method:'POST',headers:H,body:JSON.stringify({currency:'AUD',webhook_url:'http://localhost:5667/h',return_url:'https://shop.test/thanks',...o})}).then(r=>r.json());
  const a=await mk({amount:4999,order_id:'T1'});
  const c=calls[0];
@@ -41,4 +43,4 @@ const evt=(type,obj,id='evt_'+Math.random(),t=Math.floor(Date.now()/1000),secret
  ok((await fetch(G+'/v1/admin/bill?admin=adm&advance_ms=99999999999').then(r=>r.json())).billed===0,'own scheduler never double-charges Stripe subs');
  await fetch(G+`/v1/subscriptions/${sb.id}/cancel`,{method:'POST',headers:H});
  ok(calls.some(x=>x.m==='DELETE'&&x.u==='/v1/subscriptions/sub_x1'),'cancel stops it at Stripe');
- console.log(`\n${pass} passed, ${fail} failed`);srv.kill();mock.close();store.close();fs.rmSync('db.json',{force:true});process.exit(fail?1:0)})();
+ console.log(`\n${pass} passed, ${fail} failed`);srv.kill();mock.close();store.close();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})();
