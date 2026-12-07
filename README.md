@@ -55,3 +55,10 @@ Tests: `node test.js` (43), `node test-stripe.js` (16), `node shopify-app/test.j
 - Free: Velour adds no fees.
 - Tests: `node test-banks.js` (25).
 - Fixed: a payment tied to a bank can no longer be marked paid with a practice card.
+
+## v5: Shopify through a custom app (no Shopify approval)
+- Dashboard, Stores, Connect Shopify: paste shop address, Admin API token and API secret. Velour checks them and registers the `orders/create` webhook itself.
+- Order flow: Shopify manual payment method -> order webhook (HMAC-checked with that store's own secret) -> Velour pay link (also written on the order) -> customer finds order at `/s/<storeId>` with order number + email -> pays through the account's bank -> Velour calls `orderMarkAsPaid`. Failed calls retry.
+- Safety: no bank connected = no practice payment is ever created for a real order. One account's secret can't touch another's store.
+- Test: `node test-shopify-bridge.js` (24).
+- `shopify-app/` (native offsite payments app) is parked until Shopify invites us.

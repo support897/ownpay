@@ -1,6 +1,6 @@
 // OwnPay: accounts, teams, stores, payments, subscriptions. One handler for local and Vercel.
 const crypto=require('crypto'),store=require('./store'),acq=require('./acquirer'),ui=require('./ui');
-const adapters=require('./adapters'),lib=require('./lib');
+const shopify=require('./shopify'),adapters=require('./adapters'),lib=require('./lib');
 // Each account saves its own bank keys (encrypted). This finds the right bank for an account, or null.
 const bankFor=async acctId=>{const a=await store.get('account',acctId);if(!a||!a.bank)return null;const ad=adapters.get(a.bank.name);if(!ad)return null;return {ad,cfg:JSON.parse(lib.dec(a.bank.cfg)),mode:a.bank.mode,acct:a}};
 const rcfg=(r,c)=>{r=r||{};return {...r,max_amount:r.max_amount?lib.toMinor(r.max_amount,c):0,review_over:r.review_over?lib.toMinor(r.review_over,c):0}};
@@ -22,9 +22,14 @@ const join=(u,qs)=>u+(u.includes('?')?'&':'?')+qs;
 const cleanUrl=u=>{try{const x=new URL(u);return /^https?:$/.test(x.protocol)?x.toString():undefined}catch{return undefined}};
 
 // ---- webhooks to stores: sent now, retried later if the store is down ----
-async function deliver(d){try{const r=await fetch(d.url,{method:'POST',headers:{'content-type':'application/json','x-signature':d.sig},body:d.body,signal:AbortSignal.timeout(5000)});if(!r.ok)throw 0;await store.del('outbox',d.id);return true}
+async function deliver(d){if(d.kind==='shopify'){try{await shopifyMark(await store.get('payment',d.pay));await store.del('outbox',d.id);return true}catch{d.tries=(d.tries||0)+1;if(d.tries>=12){await store.del('outbox',d.id);return false}d.next=Date.now()+Math.min(4**d.tries*1000,216e5);await store.put('outbox',d);return false}}
+ try{const r=await fetch(d.url,{method:'POST',headers:{'content-type':'application/json','x-signature':d.sig},body:d.body,signal:AbortSignal.timeout(5000)});if(!r.ok)throw 0;await store.del('outbox',d.id);return true}
  catch{d.tries=(d.tries||0)+1;if(d.tries>=8){await store.del('outbox',d.id);return false}d.next=Date.now()+Math.min(4**d.tries*1000,216e5);await store.put('outbox',d);return false}}
-async function hook(x,type,extra={}){if(!x.webhook_url)return;const m=await store.get('merchant',x.merchant);if(!m)return;
+async function shopifyMark(x){if(!x||!x.shopify||x.shopify.marked)return;const m=await store.get('merchant',x.merchant);if(!m||!m.shopify)throw new Error('not connected');
+ const c={shop:m.shopify.shop,...JSON.parse(lib.dec(m.shopify.cfg))};await shopify.markPaid(c,x.shopify.gid);x.shopify.marked=Date.now();await store.put('payment',x)}
+async function hook(x,type,extra={}){
+ if(type==='payment.paid'&&x.shopify&&!x.practice){try{await shopifyMark(x)}catch{await store.put('outbox',{id:rid('wh_'),kind:'shopify',pay:x.id,acct:x.acct,created:Date.now(),tries:0,next:Date.now()+(+E.SHOPIFY_RETRY_MS||6e4)})}}
+ if(!x.webhook_url)return;const m=await store.get('merchant',x.merchant);if(!m)return;
  const body=JSON.stringify({type,id:x.id,order_id:x.order,status:x.status,amount:x.amount,...extra});
  await deliver({id:rid('wh_'),acct:x.acct,created:Date.now(),url:x.webhook_url,body,sig:sign(m.whsec,body),tries:0,next:0})}
 async function retryOutbox(now=Date.now()){let n=0;for(const d of await store.list('outbox',null,200)){if(d.next<=now){await deliver(d);n++}}return n}
@@ -82,6 +87,24 @@ async function handler(q,s){
   if(x.status==='paid')return send(200,ui.done(x,mer));
   return send(200,ui.checkout(x,mer))}
 
+ // ----- Shopify: order webhook (signed with that store's own secret) and the customer's "find my order" page -----
+ if((m=p.match(/^\/shopify\/hook\/(\w+)$/))&&M==='POST'){const mer=await store.get('merchant',m[1]),raw=await readBody(q);if(!mer||!mer.shopify)return send(404,'no');
+  const sc=JSON.parse(lib.dec(mer.shopify.cfg));if(!shopify.verify(raw,q.headers['x-shopify-hmac-sha256'],sc.secret))return send(401,'bad signature');
+  const wid=q.headers['x-shopify-webhook-id']||sha(raw);if(!(await store.once('shopevent',mer.id+':'+wid)))return send(200,'dup');
+  let o;try{o=JSON.parse(raw)}catch{return send(400,'bad')}
+  const gw=(o.payment_gateway_names||[]).map(v=>String(v).toLowerCase()),want=String(mer.shopify.method||'').toLowerCase();
+  if(String(o.financial_status)!=='pending'||(want&&!gw.includes(want)))return send(200,'ignored');
+  const gid=o.admin_graphql_api_id||`gid://shopify/Order/${o.id}`;if((await store.list('payment',mer.acct)).some(x=>x.shopify&&x.shopify.gid===gid))return send(200,'dup');
+  const cur=String(o.currency||o.presentment_currency||'').toUpperCase();if(!lib.CURRENCIES.includes(cur))return send(200,'ignored');
+  const r=await makeSession(mer,{amount:lib.toMinor(o.total_price,cur),currency:cur,order_id:String(o.name||o.order_number||o.id),email:o.email||o.contact_email,name:o.billing_address&&o.billing_address.name,country:o.billing_address&&o.billing_address.country_code,description:'Order '+(o.name||o.id)},BASE,{noTax:true,extra:{shopify:{gid,name:o.name}}});
+  if(r.code===200)await shopify.note({shop:mer.shopify.shop,...sc},gid,'Velour pay link: '+r.body.url).catch(()=>{});return send(200,r.code===200?'ok':'not created')}
+ if((m=p.match(/^\/s\/(\w+)$/))){const mer=await store.get('merchant',m[1]);if(!mer||!mer.shopify)return send(404,ui.notice('This page is not available.'));
+  if(M==='POST'){const f=parse(await readBody(q)),key='shop:'+clientIp(q);if(await limited(key))return send(429,ui.shopLookup(mer,'Too many tries. Wait a few minutes.'));
+   const n=String(f.order||'').replace(/^#/,'').trim(),em=String(f.email||'').trim().toLowerCase();
+   const x=(await store.list('payment',mer.acct)).filter(z=>z.merchant===mer.id&&z.shopify&&String(z.order||'').replace(/^#/,'')===n&&z.email&&z.email===em).sort((a,b)=>b.created-a.created)[0];
+   if(!x){await strike(key);return send(404,ui.shopLookup(mer,'We could not find that order. Check the order number and email.'))}
+   if(x.status==='paid')return send(200,ui.notice('This order is already paid. Thank you.'));return go('/pay/'+x.id)}
+  return send(200,ui.shopLookup(mer,''))}
  // ----- public payment links: anyone with the link can pay, no store needed -----
  if((m=p.match(/^\/l\/(\w+)$/))){const l=await store.get('link',m[1]);if(!l||!l.active)return send(404,ui.notice('This payment link is not active.'));const mer=await store.get('merchant',l.merchant);
   if(M==='POST'){const f=parse(await readBody(q));const r=await makeSession(mer,{amount:l.amount,currency:l.currency,description:l.name,order_id:l.name,mode:l.interval?'subscription':'payment',interval:l.interval,email:f.email,name:f.name,country:f.country},BASE);if(r.code!==200)return send(r.code,ui.link(l,mer,r.body.error));return go(`/pay/${r.body.id}`)}
@@ -97,13 +120,14 @@ async function handler(q,s){
   if(!mt)return json(200,(await store.list('sub',mer.acct)).filter(z=>z.merchant===mer.id).map(strip));
   const sb=await store.get('sub',mt[1]);if(!sb||sb.merchant!==mer.id)return json(404,{error:'not found'});
   if(mt[2]&&M==='POST')await doCancel(sb,'merchant');return json(200,strip(sb))}
- async function makeSession(mer,b,BASE){
+ async function makeSession(mer,b,BASE,opts={}){
   const cur=String(b.currency||'AUD').toUpperCase();if(!lib.CURRENCIES.includes(cur))return {code:400,body:{error:'unsupported currency'}};
   const a0=Math.round(+b.amount),min=Math.max(1,lib.toMinor('0.50',cur));if(!(a0>=min&&a0<=99999999999))return {code:400,body:{error:'amount must be in the currency\'s smallest unit (cents), at least 0.50'}};
-  const t=lib.tax(a0,mer.tax,b.country,b.state),amount=t.total,country=b.country?String(b.country).toUpperCase().slice(0,2):undefined;
+  const t=opts.noTax?{subtotal:a0,tax:0,rate:0,total:a0}:lib.tax(a0,mer.tax,b.country,b.state),amount=t.total,country=b.country?String(b.country).toUpperCase().slice(0,2):undefined;
   const rsk=lib.risk({amount,country,email:b.email},rcfg(mer.risk,cur));if(rsk.flags.includes('blocked country')||rsk.flags.includes('above your limit'))return {code:403,body:{error:'blocked by your safety rules: '+rsk.flags.join(', ')}};
   const id=rid('pay_'),x={id,acct:mer.acct,merchant:mer.id,amount,subtotal:t.subtotal,tax:t.tax,tax_rate:t.rate,currency:cur,country,description:b.description?String(b.description).slice(0,120):undefined,order:b.order_id==null?undefined:String(b.order_id).slice(0,100),return_url:cleanUrl(b.return_url),webhook_url:cleanUrl(b.webhook_url),status:'pending',created:Date.now(),mode:b.mode==='subscription'?'subscription':'payment',interval:INTERVALS[b.interval]?b.interval:undefined,interval_ms:b.interval_ms?+b.interval_ms:undefined,email:b.email&&emailOk(String(b.email).trim())?String(b.email).trim().toLowerCase():undefined,name:b.name?String(b.name).slice(0,80):undefined};
-  const bk=await bankFor(mer.acct);
+  Object.assign(x,opts.extra||{});const bk=await bankFor(mer.acct);
+  if(!bk&&x.shopify)return {code:409,body:{error:'Connect a bank first. Shopify orders are only marked paid by real payments.'}};
   if(bk){try{const c=await bk.ad.checkout(bk.cfg,x,mer.name,BASE);x.bank=bk.ad.name;x.bank_session=c.id;x.bank_url=c.url||undefined;if(c.manual)x.manual=c.manual}catch(e){return {code:502,body:{error:e.message}}}}else x.practice=true;
   await store.put('payment',x);return {code:200,body:{id,url:`${BASE}/pay/${id}`,subtotal:t.subtotal,tax:t.tax,total:amount}}}
  async function recordCustomer(x,extra={}){if(!x.email)return;const cid=x.acct+':'+sha(x.email).slice(0,16),now=Date.now(),c=(await store.get('customer',cid))||{id:cid,acct:x.acct,email:x.email,name:'',first:now,orders:0,spent:{}};
@@ -166,7 +190,7 @@ async function handler(q,s){
    const fresh=await store.get('account',acct.id),ad=fresh&&fresh.bank&&adapters.get(fresh.bank.name),bankInfo=ad?{name:ad.name,label:fresh.bank.label||ad.label,mode:fresh.bank.mode,since:fresh.bank.since}:null;
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
    const members=[];for(const mm of mem){const uu=await store.get('user',mm.uid);if(uu)members.push({uid:uu.id,name:uu.name,email:uu.email,role:mm.role,me:uu.id===user.id})}
-   return ui.dash({tab,user,acct,role,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants,members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,adapters,base:BASE,...extra})};
+   return ui.dash({tab,user,acct,role,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,adapters,base:BASE,...extra})};
   if(p==='/dashboard/switch'){const a=u.searchParams.get('acct');if(accounts.some(x=>x.id===a)){await store.put('session',{...me.session,acct:a})}return back('overview')}
   if(M==='POST'){const f=parse(await readBody(q));
    if(p==='/dashboard/store'){if(!canW)return deny();if((await store.list('merchant',acct.id)).length>=20)return send(400,'Store limit reached');
@@ -200,6 +224,15 @@ async function handler(q,s){
     let r;try{r=await ad.connect(cfg,`${BASE}/bank/webhook/${acct.id}`)}catch(e){return send(400,await view('bank',{flash:e.message}))}
     const a=await store.get('account',acct.id),label=ad.name==='custom'?cfg.c.label:ad.label;a.bank={name:ad.name,label,cfg:lib.enc(JSON.stringify({key:cfg.key,whsec:r.whsec,c:cfg.c})),mode:r.mode,since:Date.now()};await store.put('account',a);
     if(wantJson)return json(200,{ok:true,acct:acct.id,mode:r.mode});return send(200,await view('bank',{flash:`${label} connected${r.mode==='live'?'':' (practice keys)'}. New checkouts now use it.`}))}
+   if(p==='/dashboard/shopify/connect'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');
+    const shop=shopify.cleanShop(f.shop),tok=String(f.token||'').trim(),sec=String(f.secret||'').trim(),method=String(f.method||'').trim().slice(0,80);
+    const fail=async m=>send(400,await view('connect',{flash:m}));
+    if(!shopify.shopOk(shop))return fail('Shop address must look like yourstore.myshopify.com');if(!tok||!sec)return fail('Paste both the Admin API access token and the API secret key.');
+    const c={shop,token:tok};let name;try{name=await shopify.check(c)}catch(e){return fail(e.message)}
+    try{await shopify.register(c,`${BASE}/shopify/hook/${mer.id}`)}catch(e){return fail(e.message)}
+    mer.shopify={shop,name,method,cfg:lib.enc(JSON.stringify({token:tok,secret:sec})),since:Date.now()};await store.put('merchant',mer);
+    return send(200,await view('connect',{flash:`Shopify connected: ${name}. Last step: put the instructions below into your manual payment method.`}))}
+   if(p==='/dashboard/shopify/disconnect'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');delete mer.shopify;await store.put('merchant',mer);return back('connect')}
    if(p==='/dashboard/bank/disconnect'){if(!isOwner)return deny();const a=await store.get('account',acct.id);delete a.bank;await store.put('account',a);return back('bank')}
    return send(404,'Not found')}
   if(p==='/dashboard/customer'){const id=u.searchParams.get('id')||'';if(!id.startsWith(acct.id+':'))return send(404,'Not found');const c=await store.get('customer',id);if(!c||c.acct!==acct.id)return send(404,'Not found');
