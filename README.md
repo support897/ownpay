@@ -62,3 +62,11 @@ Tests: `node test.js` (43), `node test-stripe.js` (16), `node shopify-app/test.j
 - Safety: no bank connected = no practice payment is ever created for a real order. One account's secret can't touch another's store.
 - Test: `node test-shopify-bridge.js` (24).
 - `shopify-app/` (native offsite payments app) is parked until Shopify invites us.
+
+## v6: several gateways, NMI, cascade, order-value rules
+- Up to 5 gateways per account (Bank tab). Order = priority. Pause or remove any. First gateway keeps `/bank/webhook/<acct>`; others use `/bank/webhook/<acct>/<id>`.
+- Cascade: if a gateway errors when starting, the next one starts at once. If a gateway declines, the customer's next visit to the payment page moves to the next gateway (they type the card again).
+- Rules by order value and currency pick the gateway list. No rule fits: the priority list is used.
+- NMI connector (`adapters/nmi.js`): Three Step Redirect, card goes browser to NMI. Refunds. Subscriptions save the card in NMI's Customer Vault and Velour's scheduler renews it. Tested against a stand-in; the vault element is unverified against real NMI.
+- Not built: TagadaPay (no self-serve API), cross-gateway network tokens (needs PCI or a token provider), traffic percentage split.
+- Test: `node test-orchestrator.js`.
