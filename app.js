@@ -6,7 +6,8 @@ const banksOf=a=>a.banks||(a.bank?[{id:'main',...a.bank,on:true}]:[]);
 const bankFor=async(acctId,bankId)=>{const a=await store.get('account',acctId);if(!a)return null;const L=banksOf(a),b=bankId?L.find(z=>z.id===bankId):L.find(z=>z.on!==false);if(!b)return null;const ad=adapters.get(b.name);if(!ad)return null;return {ad,cfg:JSON.parse(lib.dec(b.cfg)),mode:b.mode,acct:a,id:b.id}};
 // which gateways a payment tries, in order: the first matching order-value rule, otherwise the owner's priority list
 const routeChain=(a,amount,cur)=>{const ids=banksOf(a).filter(b=>b.on!==false).map(b=>b.id),mj=lib.fromMinor(amount,cur);
- for(const r of a.routing||[]){if((r.cur==='ANY'||r.cur===cur)&&mj>=r.from&&(!r.to||mj<r.to)){const c=(r.chain||[]).filter(i=>ids.includes(i));if(c.length)return c}}return ids};
+ for(const r of a.routing||[]){if((r.cur==='ANY'||r.cur===cur)&&mj>=r.from&&(!r.to||mj<r.to)){const c=(r.chain||[]).filter(i=>ids.includes(i));if(c.length)return c}}
+ const L=banksOf(a).filter(b=>b.on!==false&&b.w>0),tot=L.reduce((t,b)=>t+b.w,0);if(tot>0){let r=crypto.randomInt(tot),pick=L[0];for(const b of L){if(r<b.w){pick=b;break}r-=b.w}return [pick.id,...ids.filter(i=>i!==pick.id)]}return ids};
 const rcfg=(r,c)=>{r=r||{};return {...r,max_amount:r.max_amount?lib.toMinor(r.max_amount,c):0,review_over:r.review_over?lib.toMinor(r.review_over,c):0}};
 const clientIp=q=>String(q.headers['x-forwarded-for']||q.socket&&q.socket.remoteAddress||'').split(',')[0].trim();
 const E=process.env;
@@ -213,7 +214,7 @@ async function handler(q,s){
   const back=t=>go(`/dashboard?tab=${t}`),deny=()=>send(403,'You do not have permission to do that.');
   const view=async(tab,extra={})=>{
    const [payments,subs,merchants,mem,invs,customers,links]=await Promise.all([store.list('payment',acct.id),store.list('sub',acct.id),store.list('merchant',acct.id),store.list('member',acct.id),store.list('invite',acct.id),store.list('customer',acct.id),store.list('link',acct.id)]);
-   const fresh=await store.get('account',acct.id),banks=(fresh?banksOf(fresh):[]).map(b=>{const ad=adapters.get(b.name);return {id:b.id,name:b.name,label:b.label||(ad&&ad.label)||b.name,mode:b.mode,since:b.since,on:b.on!==false,vault:!!(ad&&ad.vaultCapable)}}),routing=(fresh&&fresh.routing)||[],bankInfo=banks.find(b=>b.on)||null;
+   const fresh=await store.get('account',acct.id),banks=(fresh?banksOf(fresh):[]).map(b=>{const ad=adapters.get(b.name);return {id:b.id,name:b.name,label:b.label||(ad&&ad.label)||b.name,mode:b.mode,since:b.since,on:b.on!==false,w:b.w||0,vault:!!(ad&&ad.vaultCapable)}}),routing=(fresh&&fresh.routing)||[],bankInfo=banks.find(b=>b.on)||null;
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
    const members=[];for(const mm of mem){const uu=await store.get('user',mm.uid);if(uu)members.push({uid:uu.id,name:uu.name,email:uu.email,role:mm.role,me:uu.id===user.id})}
    return ui.dash({tab,user,acct,role,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,...extra})};
@@ -265,6 +266,7 @@ async function handler(q,s){
    if(p.startsWith('/dashboard/bank/')||p.startsWith('/dashboard/routing/')){if(!isOwner)return deny();const a=await store.get('account',acct.id);a.banks=banksOf(a);delete a.bank;const L=a.banks,i=L.findIndex(z=>z.id===f.id);
     if(p==='/dashboard/bank/disconnect'){if(i<0)return send(404,'Not found');L.splice(i,1);a.routing=(a.routing||[]).map(r=>({...r,chain:r.chain.filter(z=>z!==f.id)})).filter(r=>r.chain.length);await store.put('account',a);return back('bank')}
     if(p==='/dashboard/bank/toggle'){if(i<0)return send(404,'Not found');L[i].on=L[i].on===false;await store.put('account',a);return back('bank')}
+    if(p==='/dashboard/bank/weight'){if(i<0)return send(404,'Not found');L[i].w=Math.max(0,Math.min(100,Math.round(+f.w)||0));await store.put('account',a);return back('bank')}
     if(p==='/dashboard/bank/move'){if(i<0)return send(404,'Not found');const k=f.dir==='up'?i-1:i+1;if(k>=0&&k<L.length)[L[i],L[k]]=[L[k],L[i]];await store.put('account',a);return back('bank')}
     if(p==='/dashboard/routing/add'){const from=Math.max(0,+f.from||0),to=Math.max(0,+f.to||0),cur=String(f.cur||'ANY').toUpperCase(),chain=[f.c1,f.c2,f.c3].filter((z,n,ar)=>z&&L.some(b=>b.id===z)&&ar.indexOf(z)===n);
      if(cur!=='ANY'&&!lib.CURRENCIES.includes(cur))return send(400,await view('bank',{flash:'Unknown currency.'}));if(to&&to<=from)return send(400,await view('bank',{flash:'"Up to" must be bigger than "From".'}));if(!chain.length)return send(400,await view('bank',{flash:'Pick at least one gateway for the rule.'}));

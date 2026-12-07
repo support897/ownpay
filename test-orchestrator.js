@@ -73,6 +73,13 @@ async function payNmi(url,card='4242424242424242'){const pg=await fetch(url,{red
  await post(A,'/dashboard/routing/delete',{id:(await dash(A,'?tab=bank')).match(/name=id value="(r_\w+)"/)[1]});await post(A,'/dashboard/routing/delete',{id:(await dash(A,'?tab=bank')).match(/name=id value="(r_\w+)"/)[1]});
  await post(A,'/dashboard/bank/move',{id:B3,dir:'up'});const pr=await mk(A,{amount:1500,order_id:'P1'});ok((await fetch(pr.url,{redirect:'manual'})).status===302,'move up: Bank Two is now tried first');
  await post(A,'/dashboard/bank/toggle',{id:B3});const ps=await mk(A,{amount:1500,order_id:'P2'});ok((await fetch(ps.url,{redirect:'manual'}).then(r=>r.text())).includes('billing-cc-number'),'paused gateway is skipped');
+ // 5b percentage split
+ await post(A,'/dashboard/bank/toggle',{id:B3});await post(A,'/dashboard/bank/weight',{id:'main',w:'0'});await post(A,'/dashboard/bank/weight',{id:B3,w:'100'});
+ const w1=await mk(A,{amount:1500,order_id:'W1'});ok((await fetch(w1.url,{redirect:'manual'})).status===302,'share 100% on Bank Two: it goes first');
+ await post(A,'/dashboard/bank/weight',{id:'main',w:'50'});await post(A,'/dashboard/bank/weight',{id:B3,w:'50'});let nm=0,bk2=0;
+ for(let i=0;i<30;i++){const z=await mk(A,{amount:1500,order_id:'X'+i});const g=await fetch(z.url,{redirect:'manual'});g.status===302?bk2++:nm++}
+ ok(nm>3&&bk2>3,'50/50 split uses both gateways ('+nm+'/'+bk2+')');
+ await post(A,'/dashboard/bank/weight',{id:'main',w:'0'});await post(A,'/dashboard/bank/weight',{id:B3,w:'0'});
  // 6 create-time cascade
  const C=await acct('c@c.test');await post(C,'/dashboard/bank/connect',CUSTOM('http://localhost:1/x'));await post(C,'/dashboard/bank/connect',{bank:'manual',instructions:'Acct: Maison BSB 123-456'});
  const cc=await mk(C,{amount:2200,order_id:'C1',email:'c@c.test'});ok(cc.st===200&&(await fetch(cc.url).then(r=>r.text())).includes('BSB 123-456'),'first gateway down at start: next gateway takes over');
@@ -85,7 +92,7 @@ async function payNmi(url,card='4242424242424242'){const pg=await fetch(url,{red
  const vs=nmiCalls.filter(c=>c.type==='sale'&&c.customer_vault_id);ok(bill.billed>=1&&vs.length===1&&vs[0].customer_vault_id==='v_'+sb.id&&vs[0].amount==='19.00','renewal charged from the NMI vault');
  subs=await fetch(G+'/v1/subscriptions',{headers:D.H}).then(r=>r.json());ok(subs[0].invoices.length===2&&subs[0].invoices[1].status==='paid','renewal recorded as paid');
  // 8 isolation
- const ab=await mk(A,{amount:2000,order_id:'ISO'});await fetch(ab.url);const x=await fetch(`${G}/bank/return/${B.acct}/main/${ab.id}?token-id=zz`,{redirect:'manual'});ok(x.status===404,"another account's return address cannot touch my payment");
+ const ab=await mk(A,{amount:2000,order_id:'ISO'});await fetch(ab.url,{redirect:'manual'});const x=await fetch(`${G}/bank/return/${B.acct}/main/${ab.id}?token-id=zz`,{redirect:'manual'});ok(x.status===404,"another account's return address cannot touch my payment");
  ok((await post(B,'/dashboard/bank/toggle',{id:B3})).status===404&&(await ids(A)).length===2,"B cannot change A's gateways");
  ok((await post(B,'/dashboard/bank/disconnect',{id:B3})).status===404,"B cannot remove A's gateway");
  ok(!(await dash(A,'?tab=bank')).includes('nmikey'),'security key never shown');

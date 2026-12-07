@@ -70,3 +70,4 @@ Tests: `node test.js` (43), `node test-stripe.js` (16), `node shopify-app/test.j
 - NMI connector (`adapters/nmi.js`): Three Step Redirect, card goes browser to NMI. Refunds. Subscriptions save the card in NMI's Customer Vault and Velour's scheduler renews it. Tested against a stand-in; the vault element is unverified against real NMI.
 - Not built: TagadaPay (no self-serve API), cross-gateway network tokens (needs PCI or a token provider), traffic percentage split.
 - Test: `node test-orchestrator.js`.
+- Percentage split: give gateways a share (%) in the Bank tab; used when no value rule fits.
