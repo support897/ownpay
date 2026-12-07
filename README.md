@@ -71,3 +71,9 @@ Tests: `node test.js` (43), `node test-stripe.js` (16), `node shopify-app/test.j
 - Not built: TagadaPay (no self-serve API), cross-gateway network tokens (needs PCI or a token provider), traffic percentage split.
 - Test: `node test-orchestrator.js`.
 - Percentage split: give gateways a share (%) in the Bank tab; used when no value rule fits.
+
+## v7: TagadaPay connector
+- `adapters/tagada.js` uses TagadaPay's Commerce API (V2): browser tokenizes the card with TagadaPay's own SDK (bundled in `tagada-bundle.js`, served at `/tagada.js`), the server calls `/payment-instruments/create-from-token` then `/payments/process`. 3DS redirect handled, refunds via `/payments/refund`, renewals charge the saved card (`initiatedBy:merchant`).
+- Owner pastes API key + store ID (app.tagada.io, Settings, Access Tokens). Tested against a stand-in; needs a real TagadaPay account to confirm. A store needs an active payment flow with processors before it can charge real money.
+- Rebuild the bundle: see `scratch` notes: esbuild of `@tagadapay/core-js/core` Tokenizer exposing `window.TagadaTokenize(card, env)`.
+- Test: `node test-tagada.js`.

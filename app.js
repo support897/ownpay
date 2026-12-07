@@ -23,6 +23,7 @@ const readBody=async q=>{let d='';for await(const c of q){d+=c;if(d.length>2e5)b
 const parse=raw=>{try{return JSON.parse(raw||'{}')}catch{return Object.fromEntries(new URLSearchParams(raw))}};
 const cookie=(q,n)=>((q.headers.cookie||'').split(/;\s*/).find(c=>c.startsWith(n+'='))||'').slice(n.length+1);
 const emailOk=e=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)&&e.length<200;
+const TAGADA_JS=require('fs').readFileSync(require('path').join(__dirname,'tagada-bundle.js'));
 const join=(u,qs)=>u+(u.includes('?')?'&':'?')+qs;
 const cleanUrl=u=>{try{const x=new URL(u);return /^https?:$/.test(x.protocol)?x.toString():undefined}catch{return undefined}};
 
@@ -40,7 +41,7 @@ async function hook(x,type,extra={}){
 async function retryOutbox(now=Date.now()){let n=0;for(const d of await store.list('outbox',null,200)){if(d.next<=now){await deliver(d);n++}}return n}
 
 // ---- subscriptions we run ourselves (test acquirer). A real bank adapter runs its own renewals. ----
-async function vaultCharge(sb){try{const bk=await bankFor(sb.acct,sb.vault.bank);if(!bk||!bk.ad.chargeVault)return {ok:false};const c=await bk.ad.chargeVault(bk.cfg,sb.vault.id,sb.amount,sb.currency,sb.id+'_'+sb.invoices.length);return {ok:!!c.ok,ref:c.ref}}catch{return {ok:false}}}
+async function vaultCharge(sb){try{const bk=await bankFor(sb.acct,sb.vault.bank);if(!bk||!bk.ad.chargeVault)return {ok:false};const c=await bk.ad.chargeVault(bk.cfg,sb.vault.id,sb.amount,sb.currency,sb.id+'_'+sb.invoices.length,sb.vault);return {ok:!!c.ok,ref:c.ref}}catch{return {ok:false}}}
 async function billDue(now=Date.now()){let n=0;
  for(const sb of await store.list('sub',null,1000)){if(sb.status==='canceled'||sb.bank||sb.next>now)continue;
   const r=sb.vault?await vaultCharge(sb):await acq.charge(sb.token,sb.last4,sb.amount,true);n++;
@@ -90,6 +91,7 @@ async function handler(q,s){
    return go(x.return_url?join(x.return_url,`pay_id=${x.id}&status=${x.status}`):`/pay/${x.id}`)}
   if(x.needs_next&&x.status==='pending'){const ok=await openCheckout(x,mer,(x.ci||0)+1,BASE);x.needs_next=undefined;if(!ok){x.status='failed';await store.put('payment',x);await hook(x,'payment.failed')}else await store.put('payment',x)}
   if(x.bank_form&&x.status==='pending')return send(200,ui.nmiForm(x,mer));
+  if(x.bank_tagada&&x.status==='pending')return send(200,ui.tagadaForm(x,mer));
   if(x.bank&&x.status==='failed')return send(200,ui.notice('This payment did not go through. Please go back to the store and try again.'));
   if(x.bank==='manual'&&x.status==='pending')return send(200,ui.manual(x,mer));
   if(x.bank_url&&x.status==='pending'){s.writeHead(302,{location:x.bank_url,...H});return s.end()}
@@ -132,7 +134,7 @@ async function handler(q,s){
  async function openCheckout(x,mer,start,BASE){const a=await store.get('account',x.acct),L=banksOf(a);
   for(let i=start;i<(x.chain||[]).length;i++){const b=L.find(z=>z.id===x.chain[i]),ad=b&&adapters.get(b.name);if(!ad)continue;
    try{const c=await ad.checkout(JSON.parse(lib.dec(b.cfg)),x,mer.name,BASE,{returnUrl:`${BASE}/bank/return/${x.acct}/${b.id}/${x.id}`});
-    x.bank=ad.name;x.bank_id=b.id;x.ci=i;x.bank_session=c.id;x.bank_url=c.url||undefined;x.bank_form=c.form||undefined;x.manual=c.manual||undefined;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now()}];return true}
+    x.bank=ad.name;x.bank_id=b.id;x.ci=i;x.bank_session=c.id;x.bank_url=c.url||undefined;x.bank_form=c.form||undefined;x.bank_tagada=c.tagada||undefined;x.manual=c.manual||undefined;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now()}];return true}
    catch(e){x.last_err=e.message;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now(),error:String(e.message).slice(0,200)}]}}
   return false}
  // a gateway said no: if the chain has another gateway, the next time the customer opens the payment page it moves there
@@ -156,7 +158,7 @@ async function handler(q,s){
  async function applyBankEvent(acctId,bankId,ev){
   const bySub=async id=>{const z=await store.byIdx('sub',id);return z&&z.acct===acctId?z:null},mine=x=>x&&x.acct===acctId;
   if(ev.type==='paid'){const x=await store.get('payment',ev.pay_id);if(mine(x)&&x.status!=='paid'){x.status='paid';x.ref=ev.ref;x.pi=ev.pi;x._idx=ev.pi||undefined;if(ev.name&&!x.name)x.name=ev.name;if(ev.country&&!x.country)x.country=ev.country;
-    if(ev.sub||(ev.vault&&x.mode==='subscription')){const id=rid('sub_');await store.put('sub',{id,bank_id:bankId,vault:ev.sub?undefined:{bank:bankId,id:ev.vault},acct:x.acct,merchant:x.merchant,order:x.order,amount:x.amount,currency:x.currency,interval:x.interval||'month',bank:!!ev.sub,bank_sub:ev.sub,_idx:ev.sub,last4:ev.last4||'card',email:x.email,status:'active',next:Date.now()+stepMs(x),tries:0,webhook_url:x.webhook_url,invoices:[{at:Date.now(),amount:x.amount,status:'paid'}],created:Date.now()});x.subscription=id}
+    if(ev.sub||(ev.vault&&x.mode==='subscription')){const id=rid('sub_');await store.put('sub',{id,bank_id:bankId,vault:ev.sub?undefined:{bank:bankId,id:ev.vault,customer:ev.customer},acct:x.acct,merchant:x.merchant,order:x.order,amount:x.amount,currency:x.currency,interval:x.interval||'month',bank:!!ev.sub,bank_sub:ev.sub,_idx:ev.sub,last4:ev.last4||'card',email:x.email,status:'active',next:Date.now()+stepMs(x),tries:0,webhook_url:x.webhook_url,invoices:[{at:Date.now(),amount:x.amount,status:'paid'}],created:Date.now()});x.subscription=id}
     await store.put('payment',x);await recordCustomer(x);await hook(x,'payment.paid',{subscription:x.subscription,tax:x.tax,subtotal:x.subtotal,currency:x.currency})}}
   else if(ev.type==='failed'){const x=await store.get('payment',ev.pay_id);if(mine(x)&&x.status==='pending'&&(x.bank_id||'main')===bankId)await declined(x)}
   else if(ev.type==='renewed'){const sb=await bySub(ev.sub);if(sb){sb.status='active';sb.next=Date.now()+stepMs(sb);sb.invoices.push({at:Date.now(),amount:ev.amount,status:'paid'});await store.put('sub',sb);await hook(sb,'invoice.paid',{subscription:sb.id})}}
@@ -168,8 +170,26 @@ async function handler(q,s){
  if((m=p.match(/^\/bank\/webhook\/(\w+)(?:\/(\w+))?$/))&&M==='POST'){const acctId=m[1],bankId=m[2]||'main',bk=await bankFor(acctId,bankId),raw=await readBody(q);if(!bk)return send(404,'no bank');
   const ev=bk.ad.normalize(bk.cfg,raw,q.headers);if(ev.bad)return send(400,'bad signature');if(ev.id&&!(await store.once('bankevent',acctId+':'+bankId+':'+ev.id)))return send(200,'dup');
   await applyBankEvent(acctId,bankId,ev);return send(200,'ok')}
+ // ----- TagadaPay: the browser tokenizes the card, Velour charges it ----- 
+ if(p==='/tagada.js'&&M==='GET'){s.writeHead(200,{'content-type':'text/javascript','cache-control':'public,max-age=3600',...H});return s.end(TAGADA_JS)}
+ if((m=p.match(/^\/pay\/(\w+)\/tagada$/))&&M==='POST'){const x=await store.get('payment',m[1]);if(!x||x.status!=='pending'||!x.bank_tagada||!x.bank_id)return json(409,{error:'This payment cannot take a card now.'});
+  const f=parse(await readBody(q)),tok=String(f.tagadaToken||'').slice(0,8000);if(!tok)return json(400,{error:'Card details missing.'});
+  if(!x.email&&emailOk(String(f.email||'').trim()))x.email=String(f.email).trim().toLowerCase();if(f.name&&!x.name)x.name=String(f.name).slice(0,80);
+  const rk='att:'+clientIp(q),rec=(await store.get('rl',rk))||{id:rk,times:[],fails:[]};rec.times=rec.times.filter(t=>t>Date.now()-6e5);rec.fails=rec.fails.filter(t=>t>Date.now()-6e5);
+  if(rec.fails.length>=6||rec.times.length>=20)return json(429,{error:'Too many tries. Wait a few minutes.'});rec.times.push(Date.now());
+  const bk=await bankFor(x.acct,x.bank_id);if(!bk||!bk.ad.charge)return json(409,{error:'Gateway not available.'});
+  const ret=`${BASE}/bank/return/${x.acct}/${x.bank_id}/${x.id}`;let r;try{r=await bk.ad.charge(bk.cfg,x,tok,ret)}catch(e){r={state:'failed',text:e.message}}
+  if(r.ref){x.tagada_pay=r.ref}await store.put('payment',x);
+  if(r.state==='paid')await applyBankEvent(x.acct,x.bank_id,{type:'paid',pay_id:x.id,ref:r.ref,pi:r.ref,vault:r.vault,customer:r.customer,last4:r.last4});
+  else if(r.state==='failed'){rec.fails.push(Date.now());await applyBankEvent(x.acct,x.bank_id,{type:'failed',pay_id:x.id,reason:r.text})}
+  await store.put('rl',rec);
+  if(r.state==='action')return json(200,{next:r.url});
+  const y=await store.get('payment',x.id);return json(200,{next:y.status==='pending'&&y.needs_next?`/pay/${y.id}`:y.status!=='pending'&&y.return_url?join(y.return_url,`pay_id=${y.id}&status=${y.status}`):`/pay/${y.id}`,status:y.status,error:r.state==='failed'?String(r.text||'Declined').slice(0,120):undefined})}
  // ----- customer comes back from a card-form gateway (NMI): finish the payment with the one-time token -----
  if((m=p.match(/^\/bank\/return\/(\w+)\/(\w+)\/(\w+)$/))&&M==='GET'){const [,acctId,bankId,payId]=m,tok=String(u.searchParams.get('token-id')||'').slice(0,200),x=await store.get('payment',payId);
+  if(x&&x.acct===acctId&&x.bank_id===bankId&&x.bank_tagada&&x.tagada_pay){if(x.status==='pending'){const bk=await bankFor(acctId,bankId);let r={state:'pending'};try{r=await bk.ad.poll(bk.cfg,x.tagada_pay)}catch{}
+   if(r.state==='paid')await applyBankEvent(acctId,bankId,{type:'paid',pay_id:x.id,ref:r.ref||x.tagada_pay,pi:r.ref||x.tagada_pay});else if(r.state==='failed')await applyBankEvent(acctId,bankId,{type:'failed',pay_id:x.id,reason:r.text})}
+   const y=await store.get('payment',payId);return go(y.status!=='pending'&&y.return_url?join(y.return_url,`pay_id=${y.id}&status=${y.status}`):`/pay/${y.id}`)}
   if(!x||x.acct!==acctId||x.bank_id!==bankId||!tok)return send(404,'Not found');
   if(x.status==='pending'){const bk=await bankFor(acctId,bankId);if(bk&&bk.ad.complete&&await store.once('bankevent',acctId+':'+bankId+':tok:'+tok)){
    let r;try{r=await bk.ad.complete(bk.cfg,tok)}catch(e){r={ok:false,text:e.message}}
@@ -248,6 +268,7 @@ async function handler(q,s){
     const t=k=>String(f[k]==null?'':f[k]).trim().slice(0,2000),cfg={key:t('key'),whsec:t('whsec')};
     if(ad.name==='custom')cfg.c={label:t('label').slice(0,60)||'My bank',checkout_url:t('checkout_url'),auth_header:t('auth_header')||'Authorization',auth_prefix:f.auth_prefix==null?'Bearer ':String(f.auth_prefix),body:t('body')||undefined,url_path:t('url_path'),id_path:t('id_path'),sig_header:t('sig_header')||'x-signature',event_path:t('event_path'),paid:t('paid'),failed:t('failed'),refunded:t('refunded'),pay_id_path:t('pay_id_path'),ref_path:t('ref_path'),event_id_path:t('event_id_path'),refund_url:t('refund_url'),refund_body:t('refund_body')||undefined,mode:f.mode==='live'?'live':'test'};
     if(ad.name==='manual')cfg.c={instructions:t('instructions')};
+    if(ad.name==='tagada')cfg.c={storeId:t('store_id'),mode:f.mode==='test'?'test':'live'};
     if(ad.name==='nmi')cfg.c={host:t('host').replace(/^https?:\/\//,'').replace(/\/.*$/,'')||undefined,mode:f.mode==='test'?'test':'live'};
     const a0=await store.get('account',acct.id),L0=banksOf(a0);if(L0.length>=5)return send(400,await view('bank',{flash:'You can connect up to 5 gateways.'}));
     const newId=L0.length===0||!L0.some(z=>z.id==='main')&&!a0.banks?'main':'b_'+crypto.randomBytes(3).toString('hex');
