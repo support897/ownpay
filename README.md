@@ -48,3 +48,10 @@ Tests: `node test.js` (43), `node test-stripe.js` (16), `node shopify-app/test.j
 - **Payment links**: `/l/<id>`, one-time or repeating.
 - Add a bank: copy `adapters/template.js`, fill from the bank's docs, register in `adapters/index.js`.
 - Tests: `node test.js` (43), `node test-stripe.js` (22), `node test-extras.js` (41), `cd shopify-app && node test.js` (13).
+
+## v4
+- **Any bank**: Bank tab has three ways: Stripe (one click), any bank with a web API (a form, no code, `adapters/custom.js`), and bank transfer / PayID (`adapters/manual.js`, works with every bank, no approval).
+- Public progress page at `/status`.
+- Free: Velour adds no fees.
+- Tests: `node test-banks.js` (25).
+- Fixed: a payment tied to a bank can no longer be marked paid with a practice card.

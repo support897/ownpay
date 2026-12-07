@@ -67,7 +67,7 @@ async function handler(q,s){
  // ----- public: checkout page -----
  let m=p.match(/^\/pay\/(\w+)$/);
  if(m){const x=await store.get('payment',m[1]);if(!x)return send(404,'Not found');const mer=await store.get('merchant',x.merchant);
-  if(M==='POST'){if(x.status!=='pending'&&x.status!=='failed')return go(`/pay/${x.id}`);
+  if(M==='POST'){if(x.bank||(x.status!=='pending'&&x.status!=='failed'))return go(`/pay/${x.id}`);
    const f=parse(await readBody(q));if(!x.email&&emailOk(String(f.email||'').trim()))x.email=String(f.email).trim().toLowerCase();if(f.name&&!x.name)x.name=String(f.name).slice(0,80);
    const ip=clientIp(q),rk='att:'+ip,rec=(await store.get('rl',rk))||{id:rk,times:[],fails:[]},rsk=lib.risk({amount:x.amount,country:x.country,email:x.email,ip,rec},rcfg(mer.risk,x.currency));
    rec.times=[...rec.times.filter(t=>t>Date.now()-6e5),Date.now()];rec.fails=rec.fails.filter(t=>t>Date.now()-6e5);
@@ -77,6 +77,7 @@ async function handler(q,s){
    if(r.ok&&x.mode==='subscription'){const id=rid('sub_');await store.put('sub',{id,acct:x.acct,merchant:x.merchant,order:x.order,amount:x.amount,currency:x.currency,interval:x.interval,interval_ms:x.interval_ms,token:t.token,last4:t.last4,email:x.email,status:'active',next:Date.now()+stepMs(x),tries:0,webhook_url:x.webhook_url,invoices:[{at:Date.now(),amount:x.amount,status:'paid',ref:r.ref}],created:Date.now()});x.subscription=id}
    await store.put('payment',x);if(r.ok)await recordCustomer(x);await hook(x,r.ok?'payment.paid':'payment.failed',{subscription:x.subscription,tax:x.tax,subtotal:x.subtotal,currency:x.currency,risk:x.risk&&x.risk.decision});
    return go(x.return_url?join(x.return_url,`pay_id=${x.id}&status=${x.status}`):`/pay/${x.id}`)}
+  if(x.bank==='manual'&&x.status==='pending')return send(200,ui.manual(x,mer));
   if(x.bank_url&&x.status==='pending'){s.writeHead(302,{location:x.bank_url,...H});return s.end()}
   if(x.status==='paid')return send(200,ui.done(x,mer));
   return send(200,ui.checkout(x,mer))}
@@ -90,7 +91,7 @@ async function handler(q,s){
   const r=await makeSession(mer,parse(await readBody(q)),BASE);return json(r.code,r.body)}
  if((m=p.match(/^\/v1\/payments\/(\w+)\/refund$/))&&M==='POST'){const mer=await merchantByKey();if(!mer)return json(401,{error:'bad api key'});
   const x=await store.get('payment',m[1]);if(!x||x.merchant!==mer.id)return json(404,{error:'not found'});if(x.status!=='paid')return json(400,{error:'not refundable',status:x.status});
-  await doRefund(x);return json(200,{id:x.id,status:x.status})}
+  try{await doRefund(x)}catch(e){return json(502,{error:e.message})}return json(200,{id:x.id,status:x.status})}
  if(p.startsWith('/v1/subscriptions')){const mer=await merchantByKey();if(!mer)return json(401,{error:'bad api key'});
   const strip=({token,acct,...r})=>r;const mt=p.match(/^\/v1\/subscriptions\/(\w+)(\/cancel)?$/);
   if(!mt)return json(200,(await store.list('sub',mer.acct)).filter(z=>z.merchant===mer.id).map(strip));
@@ -103,7 +104,7 @@ async function handler(q,s){
   const rsk=lib.risk({amount,country,email:b.email},rcfg(mer.risk,cur));if(rsk.flags.includes('blocked country')||rsk.flags.includes('above your limit'))return {code:403,body:{error:'blocked by your safety rules: '+rsk.flags.join(', ')}};
   const id=rid('pay_'),x={id,acct:mer.acct,merchant:mer.id,amount,subtotal:t.subtotal,tax:t.tax,tax_rate:t.rate,currency:cur,country,description:b.description?String(b.description).slice(0,120):undefined,order:b.order_id==null?undefined:String(b.order_id).slice(0,100),return_url:cleanUrl(b.return_url),webhook_url:cleanUrl(b.webhook_url),status:'pending',created:Date.now(),mode:b.mode==='subscription'?'subscription':'payment',interval:INTERVALS[b.interval]?b.interval:undefined,interval_ms:b.interval_ms?+b.interval_ms:undefined,email:b.email&&emailOk(String(b.email).trim())?String(b.email).trim().toLowerCase():undefined,name:b.name?String(b.name).slice(0,80):undefined};
   const bk=await bankFor(mer.acct);
-  if(bk){try{const c=await bk.ad.checkout(bk.cfg,x,mer.name,BASE);x.bank=bk.ad.name;x.bank_session=c.id;x.bank_url=c.url}catch(e){return {code:502,body:{error:e.message}}}}else x.practice=true;
+  if(bk){try{const c=await bk.ad.checkout(bk.cfg,x,mer.name,BASE);x.bank=bk.ad.name;x.bank_session=c.id;x.bank_url=c.url||undefined;if(c.manual)x.manual=c.manual}catch(e){return {code:502,body:{error:e.message}}}}else x.practice=true;
   await store.put('payment',x);return {code:200,body:{id,url:`${BASE}/pay/${id}`,subtotal:t.subtotal,tax:t.tax,total:amount}}}
  async function recordCustomer(x,extra={}){if(!x.email)return;const cid=x.acct+':'+sha(x.email).slice(0,16),now=Date.now(),c=(await store.get('customer',cid))||{id:cid,acct:x.acct,email:x.email,name:'',first:now,orders:0,spent:{}};
   c.orders++;c.spent[x.currency]=(c.spent[x.currency]||0)+x.amount;c.last_at=now;c.created=now;if(x.name||extra.name)c.name=x.name||extra.name||c.name;if(x.country||extra.country)c.country=x.country||extra.country;if(x.last4)c.last4=x.last4;await store.put('customer',c)}
@@ -153,6 +154,7 @@ async function handler(q,s){
  if(p==='/logout'){const t=cookie(q,'op_s');if(t)await store.del('session',sha(t));return go('/login',{'set-cookie':'op_s=; Max-Age=0; Path=/'})}
  if(p==='/'){return me&&!me.none?go('/dashboard'):send(200,ui.home())}
 
+ if(p==='/status')return send(200,ui.status());
  // ----- dashboard: everything below is limited to the signed-in person's current account -----
  if(p.startsWith('/dashboard')){
   if(!me)return send(401,ui.login('',''));
@@ -161,7 +163,7 @@ async function handler(q,s){
   const back=t=>go(`/dashboard?tab=${t}`),deny=()=>send(403,'You do not have permission to do that.');
   const view=async(tab,extra={})=>{
    const [payments,subs,merchants,mem,invs,customers,links]=await Promise.all([store.list('payment',acct.id),store.list('sub',acct.id),store.list('merchant',acct.id),store.list('member',acct.id),store.list('invite',acct.id),store.list('customer',acct.id),store.list('link',acct.id)]);
-   const fresh=await store.get('account',acct.id),ad=fresh&&fresh.bank&&adapters.get(fresh.bank.name),bankInfo=ad?{label:ad.label,mode:fresh.bank.mode,since:fresh.bank.since}:null;
+   const fresh=await store.get('account',acct.id),ad=fresh&&fresh.bank&&adapters.get(fresh.bank.name),bankInfo=ad?{name:ad.name,label:fresh.bank.label||ad.label,mode:fresh.bank.mode,since:fresh.bank.since}:null;
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
    const members=[];for(const mm of mem){const uu=await store.get('user',mm.uid);if(uu)members.push({uid:uu.id,name:uu.name,email:uu.email,role:mm.role,me:uu.id===user.id})}
    return ui.dash({tab,user,acct,role,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants,members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,adapters,base:BASE,...extra})};
@@ -173,7 +175,8 @@ async function handler(q,s){
    if(p==='/dashboard/roll'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');
     const key='sk_test_'+crypto.randomBytes(16).toString('hex');Object.assign(mer,{prefix:key.slice(0,14),whsec:'whsec_'+crypto.randomBytes(16).toString('hex'),_idx:sha(key)});await store.put('merchant',mer);
     return send(200,await view('connect',{reveal:{name:mer.name,key,whsec:mer.whsec,rolled:true}}))}
-   if(p==='/dashboard/refund'){if(!canW)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id)return send(404,'Not found');if(x.status==='paid')await doRefund(x);return back('payments')}
+   if(p==='/dashboard/refund'){if(!canW)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id)return send(404,'Not found');if(x.status==='paid'){try{await doRefund(x)}catch(e){return send(502,await view('payments',{flash:e.message}))}}return back('payments')}
+   if(p==='/dashboard/payment/paid'){if(!canW)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id||x.bank!=='manual')return send(404,'Not found');if(x.status==='pending'){x.status='paid';x.ref='manual';await store.put('payment',x);await recordCustomer(x);await hook(x,'payment.paid',{tax:x.tax,subtotal:x.subtotal,currency:x.currency})}return back('payments')}
    if(p==='/dashboard/cancel'){if(!canW)return deny();const sb=await store.get('sub',f.id);if(!sb||sb.acct!==acct.id)return send(404,'Not found');await doCancel(sb,'merchant');return back('subscriptions')}
    if(p==='/dashboard/invite'){if(!canW)return deny();const email=String(f.email||'').trim().toLowerCase();if(!emailOk(email))return send(400,await view('team',{flash:'Enter a valid email address.'}));
     const rl=['admin','viewer'].includes(f.role)?f.role:'viewer',tok=crypto.randomBytes(20).toString('hex');await store.put('invite',{id:tok,acct:acct.id,email,role:rl,exp:Date.now()+6048e5,created:Date.now()});
@@ -191,9 +194,12 @@ async function handler(q,s){
     await store.put('link',{id:rid('',6).replace(/^_/,'')||crypto.randomBytes(5).toString('hex'),acct:acct.id,merchant:mer.id,name:String(f.name||'Payment').slice(0,80),amount:amt,currency:cur,interval:INTERVALS[f.interval]?f.interval:undefined,active:true,created:Date.now()});return back('links')}
    if(p==='/dashboard/link/toggle'){if(!canW)return deny();const l=await store.get('link',f.id);if(!l||l.acct!==acct.id)return send(404,'Not found');l.active=!l.active;await store.put('link',l);return back('links')}
    if(p==='/dashboard/bank/connect'){if(!isOwner)return deny();const ad=adapters.get(f.bank);if(!ad)return send(400,await view('bank',{flash:'Pick a bank from the list.'}));
-    const key=String(f.key||'').trim();let r;try{r=await ad.connect({key},`${BASE}/bank/webhook/${acct.id}`)}catch(e){return send(400,await view('bank',{flash:e.message}))}
-    const a=await store.get('account',acct.id);a.bank={name:ad.name,cfg:lib.enc(JSON.stringify({key,whsec:r.whsec})),mode:r.mode,since:Date.now()};await store.put('account',a);
-    if(wantJson)return json(200,{ok:true,acct:acct.id,mode:r.mode});return send(200,await view('bank',{flash:`${ad.label} connected (${r.mode==='live'?'live':'practice keys'}). New checkouts now use it.`}))}
+    const t=k=>String(f[k]==null?'':f[k]).trim().slice(0,2000),cfg={key:t('key'),whsec:t('whsec')};
+    if(ad.name==='custom')cfg.c={label:t('label').slice(0,60)||'My bank',checkout_url:t('checkout_url'),auth_header:t('auth_header')||'Authorization',auth_prefix:f.auth_prefix==null?'Bearer ':String(f.auth_prefix),body:t('body')||undefined,url_path:t('url_path'),id_path:t('id_path'),sig_header:t('sig_header')||'x-signature',event_path:t('event_path'),paid:t('paid'),failed:t('failed'),refunded:t('refunded'),pay_id_path:t('pay_id_path'),ref_path:t('ref_path'),event_id_path:t('event_id_path'),refund_url:t('refund_url'),refund_body:t('refund_body')||undefined,mode:f.mode==='live'?'live':'test'};
+    if(ad.name==='manual')cfg.c={instructions:t('instructions')};
+    let r;try{r=await ad.connect(cfg,`${BASE}/bank/webhook/${acct.id}`)}catch(e){return send(400,await view('bank',{flash:e.message}))}
+    const a=await store.get('account',acct.id),label=ad.name==='custom'?cfg.c.label:ad.label;a.bank={name:ad.name,label,cfg:lib.enc(JSON.stringify({key:cfg.key,whsec:r.whsec,c:cfg.c})),mode:r.mode,since:Date.now()};await store.put('account',a);
+    if(wantJson)return json(200,{ok:true,acct:acct.id,mode:r.mode});return send(200,await view('bank',{flash:`${label} connected${r.mode==='live'?'':' (practice keys)'}. New checkouts now use it.`}))}
    if(p==='/dashboard/bank/disconnect'){if(!isOwner)return deny();const a=await store.get('account',acct.id);delete a.bank;await store.put('account',a);return back('bank')}
    return send(404,'Not found')}
   if(p==='/dashboard/customer'){const id=u.searchParams.get('id')||'';if(!id.startsWith(acct.id+':'))return send(404,'Not found');const c=await store.get('customer',id);if(!c||c.acct!==acct.id)return send(404,'Not found');

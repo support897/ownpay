@@ -1,4 +1,4 @@
-// The banks Velour can use. To add one: copy template.js, fill it in from the bank's docs, add it here.
-const all={stripe:require('./stripe')};
-const soon=[['adyen','Adyen'],['checkout','Checkout.com'],['worldpay','Worldpay'],['bank','Your bank']];
-module.exports={get:n=>all[n],ready:Object.values(all).map(a=>({id:a.name,label:a.label})),soon:soon.map(([id,label])=>({id,label}))};
+// Banks Velour can use. "custom" connects ANY bank with a web API from a form; "manual" works with any bank by transfer or PayID.
+// Want a one-click connector for a specific bank (like Stripe)? Copy template.js and add it here.
+const all={stripe:require('./stripe'),custom:require('./custom'),manual:require('./manual')};
+module.exports={get:n=>all[n],ready:Object.values(all).map(a=>({id:a.name,label:a.label})),soon:[]};

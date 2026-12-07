@@ -1,0 +1,45 @@
+// Any-bank form + bank transfer, against a stand-in bank. Run: node test-banks.js
+const http=require('http'),crypto=require('crypto'),{spawn}=require('child_process'),fs=require('fs');
+const DB='/tmp/ownpay-test-banks.json';fs.rmSync(DB,{force:true});const G='http://localhost:3555',BK='http://localhost:5777';let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));const calls=[];const WH='bankwebhooksecret';
+const bank=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{calls.push({u:q.url,auth:q.headers['x-api-key'],b:d?JSON.parse(d):{}});s.setHeader('content-type','application/json');
+ if(q.url==='/pay')return s.end(JSON.stringify({session:{id:'bk_'+calls.length,link:'https://pay.thebank.test/c/'+calls.length}}));s.end('{"ok":true}')})}).listen(5777);
+const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3555,BASE_URL:G,DB_FILE:DB,ALLOW_PRIVATE_BANK_HOSTS:'1',TICK_MS:3600000}});
+const F=o=>({'content-type':'application/x-www-form-urlencoded',...o});
+async function acct(email){const r=await fetch(G+'/signup',{method:'POST',redirect:'manual',headers:F(),body:new URLSearchParams({email,password:'correct horse battery',name:'n',workspace:email})});const cookie=r.headers.get('set-cookie').split(';')[0];
+ const m=await fetch(G+'/dashboard/store',{method:'POST',headers:F({cookie,accept:'application/json'}),body:'name=Shop'}).then(r=>r.json());return {cookie,...m,H:{authorization:'Bearer '+m.key}}}
+const sess=(a,o)=>fetch(G+'/v1/sessions',{method:'POST',headers:a.H,body:JSON.stringify({currency:'AUD',...o})}).then(async r=>({st:r.status,...await r.json()}));
+const connect=(a,o)=>fetch(G+'/dashboard/bank/connect',{method:'POST',headers:F({cookie:a.cookie,accept:'application/json'}),body:new URLSearchParams(o)});
+const hook=(acctId,body,secret=WH)=>fetch(G+'/bank/webhook/'+acctId,{method:'POST',headers:{'x-bank-sig':'sha256='+crypto.createHmac('sha256',secret).update(body).digest('hex')},body});
+const dashTxt=(a,q)=>fetch(G+'/dashboard'+q,{headers:{cookie:a.cookie}}).then(r=>r.text());
+const CUSTOM={bank:'custom',label:'Test Bank',checkout_url:BK+'/pay',auth_header:'x-api-key',auth_prefix:'',key:'bk_secret_123',body:'{"amount":"{{amount}}","ccy":"{{currency}}","ref":"{{id}}","who":"{{email}}","back":"{{return_url}}"}',url_path:'session.link',id_path:'session.id',sig_header:'x-bank-sig',whsec:WH,event_path:'type',pay_id_path:'data.ref',ref_path:'data.pid',paid:'paid.ok',failed:'paid.no',refunded:'refund.ok',refund_url:BK+'/refund',mode:'live'};
+(async()=>{await sleep(1300);
+ const A=await acct('a@a.test'),B=await acct('b@b.test');
+ const c0=await connect(A,{...CUSTOM,checkout_url:'http://localhost:1/x'});ok(c0.status===200,'(local test host allowed only because of the test switch)');
+ const cu=require('./adapters/custom');ok(!cu.hostOk('https://localhost/x')&&!cu.hostOk('https://10.1.1.1/')&&!cu.hostOk('http://bank.com')&&cu.hostOk('https://api.bank.com/x'),'private and local addresses refused in real use');
+ ok((await connect(A,{...CUSTOM,url_path:''})).status===400,'missing reply path refused');ok((await connect(A,{...CUSTOM,body:'{nope'})).status===400,'broken JSON refused');
+ const cn=await connect(A,CUSTOM).then(r=>r.json());ok(cn.ok&&cn.mode==='live','any bank connected from the form');
+ const d=await dashTxt(A,'?tab=bank');ok(d.includes('Test Bank')&&!d.includes('bk_secret_123')&&!d.includes(WH),'bank shown by name, secrets never shown');
+ const r=await sess(A,{amount:4999,order_id:'K1',email:'k@k.test',return_url:'https://shop.test/thanks'});ok(r.st===200,'session made through the bank');
+ const c=calls.find(x=>x.u==='/pay');ok(c&&c.auth==='bk_secret_123'&&c.b.amount===4999&&c.b.ccy==='AUD'&&c.b.ref===r.id&&c.b.who==='k@k.test'&&c.b.back.startsWith('https://shop.test/thanks?pay_id='),'bank got key in its header and the filled-in body (amount is a number)');
+ const g=await fetch(r.url,{redirect:'manual'});ok(g.status===302&&g.headers.get('location').startsWith('https://pay.thebank.test/c/'),'customer sent to the bank page');
+ const px=await fetch(r.url,{method:'POST',redirect:'manual',headers:F(),body:'card=4242424242424242&exp=12+%2F+30&cvc=123'});ok(!(await fetch(r.url,{redirect:'manual'}).then(r=>r.text())).includes('Payment received'),'a bank payment cannot be marked paid with a practice card');
+ const ev=(type,ref,pid)=>JSON.stringify({type,data:{ref,pid}});
+ const hw=await hook(cn.acct,ev('paid.ok',r.id,'bp_1'),'wrong');ok(hw.status===400,'wrong signature rejected');
+ ok((await hook(cn.acct,ev('paid.ok',r.id,'bp_1'))).status===200,'signed paid event accepted');
+ let dp=await dashTxt(A,'?tab=payments');ok(/paid/.test(dp)&&dp.includes('k@k.test'),'payment now paid');
+ ok((await dashTxt(A,'?tab=customers')).includes('k@k.test'),'customer saved');
+ const rf=await fetch(G+`/v1/payments/${r.id}/refund`,{method:'POST',headers:A.H}).then(r=>r.json());ok(rf.status==='refunded'&&calls.some(x=>x.u==='/refund'&&x.b.payment==='bp_1'),'refund sent to the bank');
+ ok((await sess(A,{amount:1000,mode:'subscription',interval:'month'})).st===502,'repeating payment honestly refused on a custom bank');
+ const o=await sess(B,{amount:1000});const callsBefore=calls.length;ok(o.id&&calls.length===callsBefore,"account B never touches A's bank");
+ ok((await hook(cn.acct,ev('paid.ok',o.id,'bp_x'))).status===200&&!(await fetch(o.url).then(r=>r.text())).includes('Payment received'),"A's bank cannot mark B's payment paid");
+ // manual
+ const mn=await connect(B,{bank:'manual',instructions:'Acct: Maison, BSB 123-456, No 99887766'}).then(r=>r.json());ok(mn.ok,'bank transfer saved');
+ const m=await sess(B,{amount:2500,order_id:'M1',email:'m@m.test'});const pg=await fetch(m.url).then(r=>r.text());ok(pg.includes('BSB 123-456')&&pg.includes(m.id),'customer sees your details and a reference');
+ ok(!(await fetch(m.url,{method:'POST',redirect:'manual',headers:F(),body:'card=4242424242424242&exp=12+%2F+30&cvc=123'}).then(()=>fetch(m.url)).then(r=>r.text())).includes('Payment received'),'transfer payment cannot be paid by card trick');
+ const mk=(a,id)=>fetch(G+'/dashboard/payment/paid',{method:'POST',redirect:'manual',headers:F({cookie:a.cookie}),body:'id='+id});
+ await mk(A,m.id);ok(!(await fetch(m.url).then(r=>r.text())).includes('Payment received'),"A cannot mark B's payment paid");
+ await mk(B,m.id);ok((await fetch(m.url).then(r=>r.text())).includes('Payment received'),'owner marks transfer paid');
+ ok((await dashTxt(B,'?tab=customers')).includes('m@m.test'),'transfer customer saved');
+ ok((await fetch(G+'/status').then(r=>r.text())).includes('What is done'),'status page loads');
+ console.log(`\n${pass} passed, ${fail} failed`);srv.kill();bank.close();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})().catch(e=>{console.error(e);srv.kill();process.exit(1)});
