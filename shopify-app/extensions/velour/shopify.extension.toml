@@ -1,10 +1,10 @@
 # Replace https://YOUR-APP with your public app URL. Generated/edited via `shopify app generate extension` (Payments > Offsite).
 api_version = "2026-01"
 [[extensions]]
-name = "OwnPay"
-handle = "ownpay"
+name = "Velour"
+handle = "velour"
 type = "payments_extension"
-merchant_label = "OwnPay"
+merchant_label = "Velour"
 payment_session_url = "https://YOUR-APP/shopify/payment_session"
 refund_session_url = "https://YOUR-APP/shopify/refund_session"
 supported_countries = ["AU","US","GB","CA","NZ"]
