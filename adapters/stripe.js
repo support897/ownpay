@@ -24,4 +24,17 @@ function verify(raw,header,secret=E.STRIPE_WHSEC,now=Date.now()){if(!secret||!he
  const p=Object.fromEntries(header.split(',').map(s=>s.split('=')));const t=+p.t;if(!t||Math.abs(now/1000-t)>300)return false;
  const want=crypto.createHmac('sha256',secret).update(`${p.t}.${raw}`).digest('hex');
  return header.split(',').filter(s=>s.startsWith('v1=')).some(s=>{const a=Buffer.from(s.slice(3)),b=Buffer.from(want);return a.length===b.length&&crypto.timingSafeEqual(a,b)})}
-module.exports={on,checkout,refund,cancelSub,verify};
+// Turn a Stripe event into the gateway's own simple event (see adapters/README.md)
+function normalize(raw,headers){
+ if(!verify(raw,headers['stripe-signature']))return {bad:true};
+ const ev=JSON.parse(raw),o=ev.data.object,e={id:ev.id};
+ switch(ev.type){
+  case 'checkout.session.completed':if(o.payment_status!=='paid'&&o.payment_status!=='no_payment_required')return e;
+   return {...e,type:'paid',pay_id:o.client_reference_id||(o.metadata||{}).pay_id,ref:o.payment_intent||o.subscription,pi:o.payment_intent,sub:o.mode==='subscription'?o.subscription:undefined};
+  case 'checkout.session.expired':case 'checkout.session.async_payment_failed':return {...e,type:'failed',pay_id:o.client_reference_id};
+  case 'invoice.paid':return o.billing_reason==='subscription_cycle'?{...e,type:'renewed',sub:o.subscription,amount:o.amount_paid}:e;
+  case 'invoice.payment_failed':return {...e,type:'renewal_failed',sub:o.subscription,amount:o.amount_due};
+  case 'customer.subscription.deleted':return {...e,type:'canceled',sub:o.id,reason:o.cancellation_details&&o.cancellation_details.reason};
+  case 'charge.refunded':return {...e,type:'refunded',pi:o.payment_intent};
+ } return e;}
+module.exports={name:'stripe',on,checkout,refund,cancelSub,normalize,verify};

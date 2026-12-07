@@ -27,7 +27,7 @@ NOT yet run on a real Shopify store: needs (1) Shopify Partners account + dev st
 
 ## Stripe as the bank pipe (tested against a stand-in Stripe, not a real key yet)
 1. In Stripe (test mode first) copy the secret key `sk_test_...`.
-2. Stripe > Developers > Webhooks > add endpoint `YOUR_ADDRESS/stripe/webhook`, events: checkout.session.completed, checkout.session.expired, invoice.paid, invoice.payment_failed, customer.subscription.deleted, charge.refunded. Copy its `whsec_...`.
-3. Start with `STRIPE_KEY=sk_test_... STRIPE_WHSEC=whsec_... node server.js`.
+2. Stripe > Developers > Webhooks > add endpoint `YOUR_ADDRESS/bank/webhook`, events: checkout.session.completed, checkout.session.expired, invoice.paid, invoice.payment_failed, customer.subscription.deleted, charge.refunded. Copy its `whsec_...`.
+3. Start with `BANK=stripe STRIPE_KEY=sk_test_... STRIPE_WHSEC=whsec_... node server.js`.
 Buyers then pay on Stripe's own page: cards, Apple Pay, Google Pay, Link show up by themselves, and card numbers never touch your server. Stripe runs renewals; your stores still get the same signed messages. Refund and cancel in your dashboard go to Stripe. Test: `node test-stripe.js`.
 Apple Pay on your own domain needs domain checking in Stripe (Settings > Payment methods > Apple Pay).

@@ -8,9 +8,9 @@ const mock=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()
  s.end(JSON.stringify({id:'re_1'}))})}).listen(5666);
 const store=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{hooks.push({...JSON.parse(d),good:crypto.createHmac('sha256',whsec||'').update(d).digest('hex')===q.headers['x-signature']});s.end('ok')})}).listen(5667);
 const G='http://localhost:3666';
-const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3666,BASE_URL:G,ADMIN_KEY:'adm',STRIPE_KEY:'sk_test_mock',STRIPE_WHSEC:WH,STRIPE_BASE:'http://localhost:5666'}});
+const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3666,BASE_URL:G,ADMIN_KEY:'adm',BANK:'stripe',STRIPE_KEY:'sk_test_mock',STRIPE_WHSEC:WH,STRIPE_BASE:'http://localhost:5666'}});
 const evt=(type,obj,id='evt_'+Math.random(),t=Math.floor(Date.now()/1000),secret=WH)=>{const raw=JSON.stringify({id,type,data:{object:obj}});const sig=crypto.createHmac('sha256',secret).update(`${t}.${raw}`).digest('hex');
- return fetch(G+'/stripe/webhook',{method:'POST',headers:{'stripe-signature':`t=${t},v1=${sig}`},body:raw})};
+ return fetch(G+'/bank/webhook',{method:'POST',headers:{'stripe-signature':`t=${t},v1=${sig}`},body:raw})};
 (async()=>{await sleep(1200);
  const m=await fetch(G+'/v1/merchants?admin=adm',{method:'POST',body:'{"name":"Maison"}'}).then(r=>r.json());whsec=m.whsec;const H={authorization:'Bearer '+m.key};
  const mk=o=>fetch(G+'/v1/sessions',{method:'POST',headers:H,body:JSON.stringify({currency:'AUD',webhook_url:'http://localhost:5667/h',return_url:'https://shop.test/thanks',...o})}).then(r=>r.json());
@@ -33,7 +33,7 @@ const evt=(type,obj,id='evt_'+Math.random(),t=Math.floor(Date.now()/1000),secret
  const sc=calls.filter(x=>x.u==='/v1/checkout/sessions').pop();ok(sc.b.get('mode')==='subscription'&&sc.b.get('line_items[0][price_data][recurring][interval]')==='month','subscription checkout is monthly');
  await evt('checkout.session.completed',{client_reference_id:s.id,payment_status:'paid',mode:'subscription',subscription:'sub_x1'},'e4');await sleep(300);
  let subs=await fetch(G+'/v1/subscriptions',{headers:H}).then(r=>r.json());const sb=subs.find(z=>z.order==='S1');
- ok(sb&&sb.status==='active'&&sb.stripe_sub==='sub_x1','subscription recorded and active');
+ ok(sb&&sb.status==='active'&&sb.bank_sub==='sub_x1','subscription recorded and active');
  await evt('invoice.paid',{subscription:'sub_x1',billing_reason:'subscription_cycle',amount_paid:2900},'e5');await sleep(300);
  ok(hooks.some(h=>h.type==='invoice.paid'&&h.good),'renewal -> store gets invoice.paid');
  await evt('invoice.payment_failed',{subscription:'sub_x1',amount_due:2900},'e6');await sleep(300);
