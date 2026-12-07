@@ -1,0 +1,6 @@
+db.json
+tokens.json
+shopify-state.json
+*.tgz
+node_modules
+.env

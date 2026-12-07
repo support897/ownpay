@@ -1,0 +1,26 @@
+# OwnPay (TEST MODE)
+
+Open `/login` with your admin key. Add a store under **Connect a store**, copy the keys, follow the steps on that page.
+Start: `ADMIN_KEY=choose-a-long-secret BASE_URL=https://your-address node server.js`  or  `docker build -t ownpay . && docker run -p 3000:3000 -e ADMIN_KEY=... ownpay`
+
+Run: `node server.js` (prints ADMIN_KEY). Needs only Node.
+1. Make a store key: POST /v1/merchants?admin=ADMIN_KEY  {"name":"My Store"}  -> api key + webhook secret
+2. WooCommerce: zip woocommerce-plugin/, install, enable OwnPay, paste gateway URL, key, secret.
+3. Dashboard: /dashboard?key=ADMIN_KEY (list, refund).
+Going live: put a real bank/acquirer in acquirer.js, use their hosted card fields (so you never store card numbers), host on HTTPS.
+Shopify: offsite payments app, same /v1/sessions flow (next step).
+
+## Subscriptions (added)
+Create: POST /v1/sessions {amount,currency,order_id,mode:"subscription",interval:"day|week|month|year",webhook_url,return_url}
+Buyer pays on the checkout page. First charge is immediate, card is saved as a token (last4 only), renewals charge automatically.
+Failed renewal: retry (3 days apart), 3 failures -> canceled. Webhooks (signed, x-signature HMAC-SHA256): payment.paid, payment.failed, invoice.paid, invoice.failed, subscription.canceled.
+List: GET /v1/subscriptions   Cancel: POST /v1/subscriptions/:id/cancel   (Bearer API key)
+Test: `node test.js` (18 checks). Env: TICK_MS (billing check, default 60s), RETRY_MS.
+
+## WooCommerce (tested in real WooCommerce 7.x + WordPress)
+Install woocommerce-plugin/ as a plugin. Settings: Gateway URL (public), API URL (optional, server-to-server), API key, webhook secret.
+Product > General > "OwnPay subscription" = Daily/Weekly/Monthly/Yearly makes it a subscription. Renewals create a new paid order automatically.
+
+## Shopify (tested against a stand-in Shopify only)
+shopify-app/app.js + extensions/ownpay/shopify.extension.toml. Run `node shopify-app/test.js` (13 checks).
+NOT yet run on a real Shopify store: needs (1) Shopify Partners account + dev store, (2) Payments Platform approval for a public app, (3) OAuth install to save the shop token in tokens.json.

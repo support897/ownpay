@@ -1,0 +1,1 @@
+{"name":"ownpay","version":"0.1.0","description":"Your own payment gateway: checkout, subscriptions, dashboard, WooCommerce plugin, Shopify app. Test mode.","scripts":{"start":"node server.js","test":"node test.js && node shopify-app/test.js"},"license":"MIT"}
