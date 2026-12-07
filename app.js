@@ -145,7 +145,7 @@ async function handler(q,s){
    user={id:rid('u_'),email,name:String(f.name||email.split('@')[0]).slice(0,60),pass:pwHash(pw),created:Date.now()};await store.put('user',{...user,_idx:email});
    if(invite){const a=await acceptInvite(invite,user);if(a){const t=await startSession(user,a);return go('/dashboard',{'set-cookie':setCookie(t,secure)})}}
    const acct={id:rid('a_'),name:String(f.workspace||user.name+"'s business").slice(0,60),owner:user.id,created:Date.now()};await store.put('account',acct);await addMember(acct.id,user.id,'owner');
-   return go('/dashboard?tab=connect',{'set-cookie':setCookie(await startSession(user,acct.id),secure)})}
+   return go('/dashboard',{'set-cookie':setCookie(await startSession(user,acct.id),secure)})}
   user=await store.byIdx('user',email);const key='ip:'+(q.headers['x-forwarded-for']||'').split(',')[0]+':'+email;
   if(!user||!pwOk(String(f.password||''),user.pass)){await strike(key);return fail(401,'Email or password is not right.')}
   let acctId;if(invite)acctId=await acceptInvite(invite,user);
