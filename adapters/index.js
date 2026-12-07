@@ -1,4 +1,4 @@
-// Picks the bank. Set BANK=stripe (more banks: copy adapters/template.js). No BANK = built-in test mode.
-const name=process.env.BANK||(process.env.STRIPE_KEY?'stripe':'');
-const bank=name?require('./'+name):null;
-module.exports={bank,name:name||'test'};
+// The banks Velour can use. To add one: copy template.js, fill it in from the bank's docs, add it here.
+const all={stripe:require('./stripe')};
+const soon=[['adyen','Adyen'],['checkout','Checkout.com'],['worldpay','Worldpay'],['bank','Your bank']];
+module.exports={get:n=>all[n],ready:Object.values(all).map(a=>({id:a.name,label:a.label})),soon:soon.map(([id,label])=>({id,label}))};

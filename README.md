@@ -37,3 +37,14 @@ Anyone can create an account at /signup. Each account is its own workspace: its 
 Roles: owner (everything), admin (stores, refunds, invites), viewer (look only). Invite people on the Team tab with a link that only works for their email.
 Storage: Cloudflare D1 (set CF_TOKEN, CF_ACCOUNT, CF_D1_ID) or a local file. Deploy: Vercel (api/index.js + vercel.json; daily cron at /api/cron needs CRON_SECRET).
 Tests: `node test.js` (43), `node test-stripe.js` (16), `node shopify-app/test.js` (13), `node live-smoke.js https://your-site` (12).
+
+## v3: extras, no hard-coded test mode
+- **Bank in 3 clicks**: Dashboard, Bank. Pick bank, paste secret key, Connect. Velour checks the key and creates the bank webhook itself (`/bank/webhook/<account id>`). Keys are saved AES-GCM encrypted per account (`ENC_KEY` env var).
+- **Honest status**: no bank = "practice only"; test keys = "practice keys"; live keys = real payments.
+- **Customers**: built automatically from payments, detail page, CSV export.
+- **Tax**: 46 countries built in, exclusive or inclusive, per-store overrides (`US-CA=7.25`).
+- **Fraud rules**: blocked countries, amount limits, attempt velocity, card-testing detection, throwaway emails. Rules, not machine learning.
+- **Currencies**: every currency the runtime knows (162), correct decimals (JPY, KWD).
+- **Payment links**: `/l/<id>`, one-time or repeating.
+- Add a bank: copy `adapters/template.js`, fill from the bank's docs, register in `adapters/index.js`.
+- Tests: `node test.js` (43), `node test-stripe.js` (22), `node test-extras.js` (41), `cd shopify-app && node test.js` (13).

@@ -17,9 +17,10 @@ add_action('plugins_loaded',function(){
    'url'=>['title'=>'Gateway URL (checkout links)','type'=>'text'],'api_url'=>['title'=>'Gateway API URL (server to server, optional)','type'=>'text'],
    'key'=>['title'=>'API key','type'=>'password'],'whsec'=>['title'=>'Webhook secret','type'=>'password']];}
   private function interval($o){foreach($o->get_items() as $i){$v=get_post_meta($i->get_product_id(),'_velour_interval',true);if($v)return $v;}return '';}
+  function mult($c){if(in_array($c,['BIF','CLP','DJF','GNF','ISK','JPY','KMF','KRW','PYG','RWF','UGX','UYI','VND','VUV','XAF','XOF','XPF']))return 1;if(in_array($c,['BHD','IQD','JOD','KWD','LYD','OMR','TND']))return 1000;return 100;}
   function process_payment($id){$o=wc_get_order($id);$iv=$this->interval($o);
    $api=$this->get_option('api_url')?:$this->get_option('url');
-   $body=['amount'=>(int)round($o->get_total()*100),'currency'=>$o->get_currency(),'order_id'=>(string)$id,'email'=>$o->get_billing_email(),
+   $body=['amount'=>(int)round($o->get_total()*$this->mult($o->get_currency())),'currency'=>$o->get_currency(),'name'=>trim($o->get_billing_first_name().' '.$o->get_billing_last_name()),'country'=>$o->get_billing_country(),'state'=>$o->get_billing_state(),'description'=>'Order '.$id,'order_id'=>(string)$id,'email'=>$o->get_billing_email(),
      'return_url'=>$this->get_return_url($o),'webhook_url'=>home_url('/?wc-api=velour')];
    if($iv){$body['mode']='subscription';$body['interval']=$iv;}
    $r=wp_remote_post($api.'/v1/sessions',['headers'=>['Authorization'=>'Bearer '.$this->get_option('key'),'Content-Type'=>'application/json'],'body'=>json_encode($body)]);

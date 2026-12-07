@@ -7,7 +7,8 @@ const SHOP_BASE=E.SHOPIFY_BASE; // test override, normally https://<shop>
 const F='shopify-state.json',st=fs.existsSync(F)?JSON.parse(fs.readFileSync(F)):{sessions:{},refunds:{}};const save=()=>fs.writeFileSync(F,JSON.stringify(st,null,2));
 const tokens=()=>fs.existsSync('tokens.json')?JSON.parse(fs.readFileSync('tokens.json')):{};
 const read=q=>new Promise(r=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{try{r({raw:d,json:JSON.parse(d||'{}')})}catch{r({raw:d,json:{}})}})});
-const cents=a=>Math.round(parseFloat(a)*100);
+const dg=c=>new Intl.NumberFormat('en',{style:'currency',currency:c}).resolvedOptions().maximumFractionDigits;
+const cents=(a,c)=>Math.round(parseFloat(a)*10**dg(c||'USD'));
 async function shopify(shop,query,variables){const t=tokens()[shop];if(!t)throw new Error('no token for '+shop);
  const r=await fetch(`${SHOP_BASE||'https://'+shop}/payments_apps/api/${API}/graphql.json`,{method:'POST',headers:{'content-type':'application/json','X-Shopify-Access-Token':t},body:JSON.stringify({query,variables})});
  return r.json();}
@@ -25,7 +26,7 @@ http.createServer(async(q,s)=>{const u=new URL(q.url,APP),p=u.pathname,j=(c,o)=>
  try{
  if(p==='/shopify/payment_session'&&q.method==='POST'){const {json:b}=await read(q);
   const shop=q.headers['shopify-shop-domain']||b.shop; if(!tokens()[shop])return j(403,{error:'shop not installed'});
-  const r=await fetch(GW+'/v1/sessions',{method:'POST',headers:{authorization:'Bearer '+KEY},body:JSON.stringify({amount:cents(b.amount),currency:b.currency,order_id:b.id,
+  const r=await fetch(GW+'/v1/sessions',{method:'POST',headers:{authorization:'Bearer '+KEY},body:JSON.stringify({amount:cents(b.amount,b.currency),currency:b.currency,order_id:b.id,
     return_url:`${APP}/shopify/return?sid=${b.id}`,webhook_url:`${APP}/shopify/webhook`})}).then(r=>r.json());
   if(!r.url)return j(502,{error:'gateway'});
   st.sessions[b.id]={gid:b.gid,shop,gw:r.id,amount:b.amount,currency:b.currency,cancel_url:b.cancel_url};save();return j(200,{redirect_url:r.url});}
