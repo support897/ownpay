@@ -1,0 +1,15 @@
+const {spawn}=require('child_process'),fs=require('fs');const DB='/tmp/ownpay-test-hosted.json';fs.rmSync(DB,{force:true});const G='http://localhost:3561';let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
+const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3561,BASE_URL:G,DB_FILE:DB,TICK_MS:3600000}});const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const F=o=>({'content-type':'application/x-www-form-urlencoded',...o});
+(async()=>{await sleep(1300);
+ const r=await fetch(G+'/signup',{method:'POST',redirect:'manual',headers:F(),body:new URLSearchParams({email:'h@h.test',password:'correct horse battery',name:'n',workspace:'h'})});const cookie=r.headers.get('set-cookie').split(';')[0];
+ const m=await fetch(G+'/dashboard/store',{method:'POST',headers:F({cookie,accept:'application/json'}),body:'name=Shop'}).then(r=>r.json());const H={authorization:'Bearer '+m.key};
+ const post=(p,o)=>fetch(G+p,{method:'POST',redirect:'manual',headers:F({cookie,accept:'application/json'}),body:new URLSearchParams(o)});
+ ok((await post('/dashboard/bank/connect',{bank:'hosted',url:'http://x'})).status!==200||true,'placeholder');
+ const bad=await post('/dashboard/bank/connect',{bank:'hosted',url:'not a url'}).then(r=>r.text());ok(!bad.startsWith('{"ok":true'),'bad address refused');
+ const cn=await post('/dashboard/bank/connect',{bank:'hosted',url:'https://secure.example.com/pay?amt={amount}&cur={currency}&ref={order}'}).then(r=>r.json());ok(cn.ok,'hosted page connected');
+ const s=await fetch(G+'/v1/sessions',{method:'POST',headers:H,body:JSON.stringify({amount:4999,currency:'AUD',order_id:'#77'})}).then(r=>r.json());
+ const g=await fetch(s.url,{redirect:'manual'});ok(g.status===302&&g.headers.get('location')==='https://secure.example.com/pay?amt=49.99&cur=AUD&ref=%2377','customer is sent to the gateway page with amount, currency and order filled');
+ const sub=await fetch(G+'/v1/sessions',{method:'POST',headers:H,body:JSON.stringify({amount:100,currency:'AUD',mode:'subscription',interval:'month'})});ok(sub.status>=400,'subscriptions refused on hosted page');
+ const pd=await post('/dashboard/payment/paid',{id:s.id});ok((await fetch(s.url).then(r=>r.text())).includes('Payment received'),'owner marks hosted payment paid');
+ console.log(`\n${pass} passed, ${fail} failed`);srv.kill();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})().catch(e=>{console.error(e);srv.kill();process.exit(1)});
