@@ -1,5 +1,5 @@
 // Luxury home page, brand page, password-reset pages.
-const {head,esc}=require('./ui'),B=require('./brand');
+const {head,esc}=require('./ui'),B=require('./brand'),IC=require('./icons');
 const seal=B.marks.seal(B.L),sealD=B.marks.seal(B.D);
 const CSS2=`<style>
 .dk{background:#0f1613;color:#f4efe4}.dk a{color:inherit}
@@ -47,6 +47,7 @@ const home=()=>head('Private payments')+CSS2+`<div class=dk>${nav}
 <div class=trust><span>Free, no fee from us</span><span>Card numbers never touch Velour</span><span>Every account walled off</span></div></div>
 <div class=vault aria-hidden=true><small>Payment request · Galerie Aurelle</small><div class=big>$48,500.00</div><small>Routed by your rules</small>
 <div class=rt><div><span>Above $10,000</span><b>Private bank transfer</b></div><div><span>If it fails</span><b>Next gateway, automatically</b></div><div><span>Under $10,000</span><b>Card, 50 / 50 split</b></div></div><span class=tag>Paid. Funds go straight to your bank.</span></div></section></div>
+<section class=lt style="padding:34px 0;border-bottom:1px solid var(--line)"><div class=wrap style="text-align:center"><div class=eyebrow style="color:var(--brass)">Connects to</div><div class=logos style="justify-content:center;margin:14px 0 0">${['stripe','paypal','shopify','woocommerce','applepay','googlepay','visa','mastercard'].map(k=>`<i>${IC.brand(k,18)}</i>`).join('')}<i>${IC.mono('N',18)}NMI</i><i>${IC.mono('T',18)}TagadaPay</i><i>${IC.ui('bank',18)}Any bank with an API</i></div><p style="color:#6b7a73;font-size:12px;margin:12px 0 0">Logos belong to their owners. Wallet buttons show once your gateway turns them on.</p></div></section>
 <section class=lt id=why><div class=wrap><div class=eyebrow style="color:var(--brass)">The problem</div><h2>Big sales are where payment systems let you down.</h2><p class=sub>The larger the payment, the more often cards fail and the more often processors step in. We built Velour around that.</p>
 <div class=stat3><div class=sx><b>11.4%</b><span>of card payments above $7,500 are declined, against 2.1% under $200.</span></div><div class=sx><b>$1,450</b><span>in fees on one $50,000 sale at a typical 2.9% + 30c card rate.</span></div><div class=sx><b>5 to 20%</b><span>of your money can be held back for 90 to 180 days when a processor flags a large sale.</span></div></div>
 <p class=src>Sources: Quarvo, "The Hidden Cost of Declined High-Ticket Sales" (2026); Coastal Pay, "Payment Processing for High-Ticket and Luxury Coaching in 2026". Company reports, not independent studies. Fee figure is our own sum.</p></div></section>

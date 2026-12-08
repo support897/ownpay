@@ -349,7 +349,7 @@ async function handler(q,s){
    else if(t==='subscriptions')rows=[['id','order','currency','amount','interval','status','next']].concat((await store.list('sub',acct.id)).map(x=>[x.id,x.order,x.currency,lib.fromMinor(x.amount,x.currency),x.interval,x.status,x.next?iso(x.next):'']));
    else return send(404,'Not found');
    s.writeHead(200,{'content-type':'text/csv; charset=utf-8','content-disposition':`attachment; filename="velour-${t}.csv"`,'cache-control':'no-store'});return s.end(lib.csv(rows))}
-  const tab=['overview','payments','customers','subscriptions','links','connect','bank','team'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
+  const tab=['overview','payments','customers','subscriptions','links','connect','bank','team','guide'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
   return send(200,await view(tab))}
  send(404,ui.home())
  }catch(e){console.error(e);if(!s.headersSent)s.writeHead(500,{'content-type':'application/json'});s.end(JSON.stringify({error:'Something went wrong'}))}
