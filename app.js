@@ -134,7 +134,7 @@ async function handler(q,s){
  async function openCheckout(x,mer,start,BASE){const a=await store.get('account',x.acct),L=banksOf(a);
   for(let i=start;i<(x.chain||[]).length;i++){const b=L.find(z=>z.id===x.chain[i]),ad=b&&adapters.get(b.name);if(!ad)continue;
    try{const c=await ad.checkout(JSON.parse(lib.dec(b.cfg)),x,mer.name,BASE,{returnUrl:`${BASE}/bank/return/${x.acct}/${b.id}/${x.id}`});
-    x.bank=ad.name;x.bank_id=b.id;x.ci=i;x.bank_session=c.id;x.bank_url=c.url||undefined;x.bank_form=c.form||undefined;x.bank_tagada=c.tagada||undefined;x.bank_tok=c.tok||undefined;x.bank_country=c.country||undefined;x.manual=c.manual||undefined;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now()}];return true}
+    x.bank=ad.name;x.bank_id=b.id;x.ci=i;x.bank_session=c.id;x.bank_url=c.url||undefined;x.bank_form=c.form||undefined;x.bank_tagada=c.tagada||undefined;x.bank_tok=c.tok||undefined;x.bank_own=c.own||undefined;x.bank_country=c.country||undefined;x.manual=c.manual||undefined;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now()}];return true}
    catch(e){x.last_err=e.message;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now(),error:String(e.message).slice(0,200)}]}}
   return false}
  // a gateway said no: if the chain has another gateway, the next time the customer opens the payment page it moves there
@@ -176,12 +176,16 @@ async function handler(q,s){
  if((m=p.match(/^\/pay\/(\w+)\/wallets$/))&&M==='GET'){const x=await store.get('payment',m[1]),none=()=>json(200,{apple:null,google:null});if(!x||x.status!=='pending'||!x.bank_tagada||!x.bank_id)return none();
   const bk=await bankFor(x.acct,x.bank_id),mer=await store.get('merchant',x.merchant);if(!bk||!bk.ad.wallets)return none();let w;try{w=await bk.ad.wallets(bk.cfg,String(q.headers.host||'').split(':')[0])}catch{return none()}
   return json(200,{...w,name:mer&&mer.name||'Store',country:bk.cfg.c.country||'US',amount:x.amount,currency:x.currency})}
+ // ----- own Apple Pay: Apple wants the store's server to prove itself with the account's own certificate -----
+ if((m=p.match(/^\/pay\/(\w+)\/applesession$/))&&M==='POST'){const x=await store.get('payment',m[1]);if(!x||x.status!=='pending'||!x.bank_own||!x.bank_own.apple||!x.bank_id)return json(409,{error:'Apple Pay is not on.'});
+  const f=JSON.parse((await readBody(q))||'{}'),bk=await bankFor(x.acct,x.bank_id);if(!bk||!bk.ad.appleSession)return json(409,{error:'Not available.'});
+  try{return json(200,await bk.ad.appleSession(bk.cfg,String(f.url||''),String(q.headers['x-forwarded-host']||q.headers.host||'').split(':')[0]))}catch(e){return json(502,{error:'Apple Pay could not start.'})}}
  // ----- NMI wallet (Apple Pay, Google Pay): browser token in, one sale out -----
- if((m=p.match(/^\/pay\/(\w+)\/nmiwallet$/))&&M==='POST'){const x=await store.get('payment',m[1]);if(!x||x.status!=='pending'||!x.bank_tok||!x.bank_id)return json(409,{error:'This payment cannot take a wallet now.'});
-  const f=JSON.parse((await readBody(q))||'{}'),tok=String(f.token||'').slice(0,4000);if(!tok)return json(400,{error:'Wallet details missing.'});
+ if((m=p.match(/^\/pay\/(\w+)\/nmiwallet$/))&&M==='POST'){const x=await store.get('payment',m[1]);if(!x||x.status!=='pending'||!(x.bank_tok||x.bank_own)||!x.bank_id)return json(409,{error:'This payment cannot take a wallet now.'});
+  const f=JSON.parse((await readBody(q))||'{}'),kind=f.apple?'apple':f.google?'google':'',tok=String(f.token||f.apple||f.google||'').slice(0,20000);if(!tok)return json(400,{error:'Wallet details missing.'});if(kind&&!(x.bank_own&&x.bank_own[kind]))return json(409,{error:'That wallet is not on.'});
   const rk='att:'+clientIp(q),rec=(await store.get('rl',rk))||{id:rk,times:[],fails:[]};rec.times=rec.times.filter(t=>t>Date.now()-6e5);rec.fails=rec.fails.filter(t=>t>Date.now()-6e5);if(rec.fails.length>=6||rec.times.length>=20)return json(429,{error:'Too many tries. Wait a few minutes.'});rec.times.push(Date.now());
   const bk=await bankFor(x.acct,x.bank_id);if(!bk||!bk.ad.chargeToken)return json(409,{error:'Gateway not available.'});
-  let r;try{r=await bk.ad.chargeToken(bk.cfg,x,tok)}catch(e){r={ok:false,text:e.message}}
+  let r;try{r=kind?await bk.ad.chargeWallet(bk.cfg,x,kind,tok):await bk.ad.chargeToken(bk.cfg,x,tok)}catch(e){r={ok:false,text:e.message}}
   if(r.ok)await applyBankEvent(x.acct,x.bank_id,{type:'paid',pay_id:x.id,ref:r.ref,pi:r.ref});else{rec.fails.push(Date.now());await applyBankEvent(x.acct,x.bank_id,{type:'failed',pay_id:x.id,reason:r.text})}
   await store.put('rl',rec);const y=await store.get('payment',x.id);return json(200,{next:y.status==='pending'&&y.needs_next?`/pay/${y.id}`:y.status!=='pending'&&y.return_url?join(y.return_url,`pay_id=${y.id}&status=${y.status}`):`/pay/${y.id}`,status:y.status,error:r.ok?undefined:String(r.text||'Declined').slice(0,120)})}
  // ----- TagadaPay: the browser tokenizes the card, Velour charges it ----- 
@@ -321,7 +325,7 @@ async function handler(q,s){
     if(ad.name==='hosted')cfg.c={url:t('url')};
     if(ad.name==='paypal')cfg.c={client:t('client').replace(/[^\w.-]/g,'').slice(0,200),mode:f.mode==='test'?'test':'live'};
     if(ad.name==='tagada')cfg.c={storeId:t('store_id'),gmid:t('gmid').replace(/[^\w.-]/g,'').slice(0,40)||undefined,country:(t('country').toUpperCase().match(/^[A-Z]{2}$/)||['US'])[0],mode:f.mode==='test'?'test':'live'};
-    if(ad.name==='nmi')cfg.c={tokkey:t('tokkey').replace(/[^\w-]/g,'').slice(0,80)||undefined,country:(t('country').toUpperCase().match(/^[A-Z]{2}$/)||['US'])[0],host:t('host').replace(/^https?:\/\//,'').replace(/\/.*$/,'')||undefined,mode:f.mode==='test'?'test':'live'};
+    if(ad.name==='nmi')cfg.c={own:(()=>{const pem=k=>String(f[k]||'').trim().slice(0,12000),o={appleMid:t('apple_mid').slice(0,120)||undefined,appleName:t('apple_name').slice(0,60)||undefined,appleCert:pem('apple_cert')||undefined,appleKey:pem('apple_key')||undefined,gmid:t('g_mid').replace(/[^\w.-]/g,'').slice(0,40)||undefined,gwid:t('g_terminal').replace(/[^\w.-]/g,'').slice(0,40)||undefined};return Object.values(o).some(Boolean)?o:undefined})(),tokkey:t('tokkey').replace(/[^\w-]/g,'').slice(0,80)||undefined,country:(t('country').toUpperCase().match(/^[A-Z]{2}$/)||['US'])[0],host:t('host').replace(/^https?:\/\//,'').replace(/\/.*$/,'')||undefined,mode:f.mode==='test'?'test':'live'};
     const a0=await store.get('account',acct.id),L0=banksOf(a0);if(L0.length>=5)return send(400,await view('bank',{flash:'You can connect up to 5 gateways.'}));
     const newId=L0.length===0||!L0.some(z=>z.id==='main')&&!a0.banks?'main':'b_'+crypto.randomBytes(3).toString('hex');
     let r;try{r=await ad.connect(cfg,`${BASE}/bank/webhook/${acct.id}${newId==='main'?'':'/'+newId}`)}catch(e){return send(400,await view('bank',{flash:e.message}))}

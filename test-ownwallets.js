@@ -1,0 +1,29 @@
+// Own Apple Pay / Google Pay registration (NMI path). Stand-in NMI and stand-in Apple. Run: node test-ownwallets.js
+const http=require('http'),https=require('https'),{spawn}=require('child_process'),fs=require('fs');
+const DB='/tmp/ownpay-test-own.json';fs.rmSync(DB,{force:true});const G='http://localhost:3564',NM='http://localhost:5895',AP='https://localhost:5896/paymentSession';let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
+const CERT=fs.readFileSync('/tmp/oc/c.pem','utf8'),KEY=fs.readFileSync('/tmp/oc/k.pem','utf8');const calls=[];let appleSaw=null;
+const nmi=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{if(q.url==='/api/transact.php'){const f=Object.fromEntries(new URLSearchParams(d));calls.push(f);const R=(r,t)=>s.end(new URLSearchParams({response:r,responsetext:t,transactionid:'tx_'+f.orderid}).toString());if(f.security_key!=='nmikey')return R('3','Authentication Failed');if(f.type==='validate')return R('1','OK');if(f.type==='sale'&&(f.applepay_payment_data||f.googlepay_payment_data))return (f.applepay_payment_data==='bad'?R('2','DECLINE'):R('1','SUCCESS'));return R('3','?')}
+ if(q.url==='/api/v2/three-step')return s.end('<response><result>1</result><form-url>'+NM+'/form/x</form-url></response>');s.statusCode=404;s.end('')})}).listen(5895);
+const apple=https.createServer({key:KEY,cert:CERT,requestCert:true,rejectUnauthorized:false},(q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{appleSaw={cert:!!q.socket.getPeerCertificate().subject,body:JSON.parse(d)};s.setHeader('content-type','application/json');s.end(JSON.stringify({epochTimestamp:1,merchantSessionIdentifier:'MS1'}))})}).listen(5896);
+const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3564,BASE_URL:G,DB_FILE:DB,NMI_BASE:NM,APPLE_VALIDATE_BASE:AP,TICK_MS:3600000}});const sleep=ms=>new Promise(r=>setTimeout(r,ms));const F=o=>({'content-type':'application/x-www-form-urlencoded',...o});
+async function acct(e){const r=await fetch(G+'/signup',{method:'POST',redirect:'manual',headers:F(),body:new URLSearchParams({email:e,password:'correct horse battery',name:'n',workspace:e})});const cookie=r.headers.get('set-cookie').split(';')[0];const m=await fetch(G+'/dashboard/store',{method:'POST',headers:F({cookie,accept:'application/json'}),body:'name=Shop'}).then(r=>r.json());return {cookie,H:{authorization:'Bearer '+m.key}}}
+const mk=(a,o)=>fetch(G+'/v1/sessions',{method:'POST',headers:a.H,body:JSON.stringify({currency:'AUD',...o})}).then(r=>r.json());
+const jp=(url,b)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}).then(async r=>({st:r.status,...await r.json()}));
+(async()=>{await sleep(1300);const A=await acct('a@a.test'),B=await acct('b@b.test');
+ const post=(a,o)=>fetch(G+'/dashboard/bank/connect',{method:'POST',headers:F({cookie:a.cookie,accept:'application/json'}),body:new URLSearchParams(o)}).then(r=>r.json());
+ ok((await post(A,{bank:'nmi',key:'nmikey',country:'au',mode:'test',apple_mid:'merchant.com.a',apple_name:'Maison',apple_cert:CERT,apple_key:KEY,g_mid:'BCR2DN',g_terminal:'T123'})).ok,'NMI connected with own Apple and Google registration');
+ ok((await post(B,{bank:'nmi',key:'nmikey',tokkey:'PUB',country:'au',mode:'test'})).ok,'second account: NMI without own wallets');
+ let p=await mk(A,{amount:3000,order_id:'O1',email:'x@x.test'});const pg=await fetch(p.url).then(r=>r.text());
+ ok(pg.includes('id=ow')&&pg.includes('ApplePaySession')&&pg.includes('gatewayservices')&&pg.includes('"gwid":"T123"')&&pg.includes('"p":"30.00"'),'checkout shows own Apple and Google Pay with the right amount and terminal ID');
+ ok(!pg.includes('BEGIN')&&!pg.includes('nmikey'),'certificate, key and security key never on the page');
+ ok(!pg.includes('Collect.js'),'own wallets replace the gateway wallet script');
+ const as=await jp(`${G}/pay/${p.id}/applesession`,{url:AP});ok(as.merchantSessionIdentifier==='MS1'&&appleSaw&&appleSaw.cert&&appleSaw.body.merchantIdentifier==='merchant.com.a'&&appleSaw.body.initiativeContext==='localhost','Apple session asked with the account\'s own certificate and merchant ID');
+ ok((await jp(`${G}/pay/${p.id}/applesession`,{url:'https://evil.example.com/x'})).st>=400,'only Apple addresses are allowed (no server-side request to other hosts)');
+ ok((await jp(`${G}/pay/${p.id}/nmiwallet`,{apple:'bad'})).error,'declined Apple Pay shows a reason');
+ p=await mk(A,{amount:3000,order_id:'O2',email:'x@x.test'});const ok1=await jp(`${G}/pay/${p.id}/nmiwallet`,{apple:'ENCRYPTEDHEX'});const sale=calls.filter(c=>c.applepay_payment_data==='ENCRYPTEDHEX')[0];
+ ok(ok1.status==='paid'&&sale&&sale.amount==='30.00'&&sale.currency==='AUD'&&sale.orderid===p.id&&!sale.ccnumber,'Apple Pay token relayed to NMI untouched: right amount, no card number');
+ ok((await jp(`${G}/pay/${p.id}/nmiwallet`,{apple:'ENCRYPTEDHEX'})).st===409,'paid payment cannot be charged twice');
+ p=await mk(A,{amount:1500,order_id:'O3'});const g=await jp(`${G}/pay/${p.id}/nmiwallet`,{google:'{"signature":"x"}'});ok(g.status==='paid'&&calls.some(c=>c.googlepay_payment_data==='{"signature":"x"}'&&c.amount==='15.00'),'Google Pay token relayed to NMI');
+ const pb=await mk(B,{amount:1000,order_id:'B1'});ok((await jp(`${G}/pay/${pb.id}/nmiwallet`,{apple:'X'})).st===409&&(await jp(`${G}/pay/${pb.id}/applesession`,{url:AP})).st===409,"another account without own wallets cannot use Apple Pay or Google Pay");
+ const sb=await mk(A,{amount:1000,mode:'subscription',interval:'month',order_id:'S1'});ok(!(await fetch(sb.url).then(r=>r.text())).includes('id=ow'),'no wallet on subscriptions');
+ console.log(`\n${pass} passed, ${fail} failed`);srv.kill();nmi.close();apple.close();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})().catch(e=>{console.error(e);srv.kill();process.exit(1)});
