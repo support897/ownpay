@@ -277,6 +277,15 @@ async function handler(q,s){
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
    const members=[];for(const mm of mem){const uu=await store.get('user',mm.uid);if(uu)members.push({uid:uu.id,name:uu.name,email:uu.email,role:mm.role,me:uu.id===user.id})}
    return ui.dash({tab,user,acct,role,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,...extra})};
+  if(M==='POST'&&p.startsWith('/dashboard/account/')){const f=parse(await readBody(q)),flash=async m=>send(200,await view_('account',{flash:m})),view_=(t,e)=>view(t,e);
+   if(p==='/dashboard/account/name'){const n=String(f.name||'').trim().slice(0,60);if(!n)return await flash('Type your name.');await store.put('user',{...user,name:n,_idx:user.email});return await flash('Saved.')}
+   if(p==='/dashboard/account/password'){if(!pwOk(String(f.current||''),user.pass))return await flash('Your current password is not right.');const pw=String(f.password||'');if(pw.length<10)return await flash('Use at least 10 characters.');
+    const nu={...user,pass:pwHash(pw),pwv:Date.now()};await store.put('user',{...nu,_idx:user.email});const t=await startSession(nu,acct.id);return go('/dashboard?tab=account',{'set-cookie':setCookie(t,secure)})}
+   if(p==='/dashboard/account/delete'){if(String(f.confirm||'').trim()!=='DELETE'||!pwOk(String(f.current||''),user.pass))return await flash('Type DELETE and your current password to confirm.');
+    const ms=await store.listIdx('member',user.id);
+    for(const m of ms.filter(m=>m.role==='owner')){if((await store.list('member',m.acct)).length>1)return await flash('You own a workspace with other people. Remove them or hand it over first.')}
+    for(const m of ms){if(m.role==='owner'){for(const t of ['payment','sub','merchant','invite','customer','link','member'])for(const r of await store.list(t,m.acct))await store.del(t,r.id);await store.del('account',m.acct)}else await store.del('member',m.id)}
+    await store.del('user',user.id);await store.del('email',user.email);return go('/login',{'set-cookie':'op_s=; Max-Age=0; Path=/'})}}
   if(p==='/dashboard/switch'){const a=u.searchParams.get('acct');if(accounts.some(x=>x.id===a)){await store.put('session',{...me.session,acct:a})}return back('overview')}
   if(M==='POST'){const f=parse(await readBody(q));
    if(p==='/dashboard/store'){if(!canW)return deny();if((await store.list('merchant',acct.id)).length>=20)return send(400,'Store limit reached');
@@ -349,7 +358,7 @@ async function handler(q,s){
    else if(t==='subscriptions')rows=[['id','order','currency','amount','interval','status','next']].concat((await store.list('sub',acct.id)).map(x=>[x.id,x.order,x.currency,lib.fromMinor(x.amount,x.currency),x.interval,x.status,x.next?iso(x.next):'']));
    else return send(404,'Not found');
    s.writeHead(200,{'content-type':'text/csv; charset=utf-8','content-disposition':`attachment; filename="velour-${t}.csv"`,'cache-control':'no-store'});return s.end(lib.csv(rows))}
-  const tab=['overview','payments','customers','subscriptions','links','connect','bank','team','guide'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
+  const tab=['overview','payments','customers','subscriptions','links','connect','bank','team','guide','account'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
   return send(200,await view(tab))}
  send(404,ui.home())
  }catch(e){console.error(e);if(!s.headersSent)s.writeHead(500,{'content-type':'application/json'});s.end(JSON.stringify({error:'Something went wrong'}))}

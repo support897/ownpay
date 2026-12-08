@@ -1,0 +1,16 @@
+const {spawn}=require('child_process'),fs=require('fs');const DB='/tmp/ownpay-test-acct.json';fs.rmSync(DB,{force:true});const G='http://localhost:3563';let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
+const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3563,BASE_URL:G,DB_FILE:DB,TICK_MS:3600000}});const sleep=ms=>new Promise(r=>setTimeout(r,ms));const F=o=>({'content-type':'application/x-www-form-urlencoded',...o});
+const su=async e=>{const r=await fetch(G+'/signup',{method:'POST',redirect:'manual',headers:F(),body:new URLSearchParams({email:e,password:'correct horse battery',name:'Ilse Test',workspace:'w'+e})});return r.headers.get('set-cookie').split(';')[0]};
+(async()=>{await sleep(1300);let c=await su('a@a.test');const post=(p,o,ck)=>fetch(G+p,{method:'POST',redirect:'manual',headers:F({cookie:ck||c}),body:new URLSearchParams(o)});
+ let pg=await fetch(G+'/dashboard?tab=account',{headers:{cookie:c}}).then(r=>r.text());ok(pg.includes('Delete my account')&&pg.includes('IT'),'account page with avatar initials');
+ ok((await fetch(G+'/dashboard',{headers:{cookie:c}}).then(r=>r.text())).includes('class=av'),'avatar menu on dashboard');
+ await post('/dashboard/account/name',{name:'Ilse P'});ok((await fetch(G+'/dashboard?tab=account',{headers:{cookie:c}}).then(r=>r.text())).includes('Ilse P'),'name saved');
+ ok((await post('/dashboard/account/password',{current:'wrong',password:'another long pass'}).then(r=>r.text())).includes('not right'),'wrong current password refused');
+ const r=await post('/dashboard/account/password',{current:'correct horse battery',password:'another long pass'});const c2=r.headers.get('set-cookie').split(';')[0];
+ ok((await fetch(G+'/dashboard',{headers:{cookie:c}})).status===401,'old session signed out after change');ok((await fetch(G+'/dashboard',{headers:{cookie:c2}})).status===200,'new session works');
+ ok((await post('/dashboard/account/delete',{confirm:'no',current:'another long pass'},c2).then(r=>r.text())).includes('Type DELETE'),'delete needs DELETE');
+ const d=await post('/dashboard/account/delete',{confirm:'DELETE',current:'another long pass'},c2);ok(d.status===303||d.status===302,'account deleted');
+ ok((await fetch(G+'/dashboard',{headers:{cookie:c2}})).status===401,'deleted user cannot enter');
+ const l=await post('/login',{email:'a@a.test',password:'another long pass'},'');ok(l.status===401,'cannot sign in again');
+ c=await su('a@a.test');ok(!!c,'same email can sign up fresh');
+ console.log(`\n${pass} passed, ${fail} failed`);srv.kill();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})().catch(e=>{console.error(e);srv.kill();process.exit(1)});
