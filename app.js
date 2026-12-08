@@ -1,5 +1,5 @@
 // OwnPay: accounts, teams, stores, payments, subscriptions. One handler for local and Vercel.
-const crypto=require('crypto'),store=require('./store'),acq=require('./acquirer'),ui=require('./ui');
+const crypto=require('crypto'),store=require('./store'),acq=require('./acquirer'),ui=require('./ui'),ui2=require('./ui2'),mail=require('./mail'),brand=require('./brand');
 const shopify=require('./shopify'),adapters=require('./adapters'),lib=require('./lib');
 // Each account saves its own bank keys (encrypted). This finds the right bank for an account, or null.
 const banksOf=a=>a.banks||(a.bank?[{id:'main',...a.bank,on:true}]:[]);
@@ -53,7 +53,7 @@ async function billDue(now=Date.now()){let n=0;
 
 // ---- auth ----
 async function auth(q){const t=cookie(q,'op_s');if(!t)return null;const s=await store.get('session',sha(t));if(!s||s.exp<Date.now())return null;
- const user=await store.get('user',s.uid);if(!user)return null;
+ const user=await store.get('user',s.uid);if(!user)return null;if(user.pwv&&s.created<user.pwv)return null;
  const ms=await store.listIdx('member',user.id);if(!ms.length)return {user,none:true,session:s};
  const mem=ms.find(m=>m.acct===s.acct)||ms[0];const acct=await store.get('account',mem.acct);
  const accounts=[];for(const m of ms){const a=await store.get('account',m.acct);if(a)accounts.push({id:a.id,name:a.name,role:m.role})}
@@ -204,9 +204,34 @@ async function handler(q,s){
 
  // ----- sign up / sign in -----
  const me=await auth(q);
+ // ----- brand files and page -----
+ if(p==='/brand'&&M==='GET')return send(200,ui2.brand());
+ if((m=p.match(/^\/brand\/([a-z-]+)\.svg$/))&&M==='GET'){const svg=brand.files()[m[1]];if(!svg)return send(404,'Not found');s.writeHead(200,{'content-type':'image/svg+xml','cache-control':'public,max-age=86400'});return s.end(svg)}
+ // ----- forgot password: a 6-digit code by email, 15 minutes, 5 tries, one use -----
+ if(p==='/forgot'){if(M==='GET')return send(200,ui2.forgot());
+  const f=parse(await readBody(q)),email=String(f.email||'').trim().toLowerCase(),ipk='ip:'+clientIp(q)+':fg';
+  if(!emailOk(email))return send(400,ui2.forgot('Enter a valid email address.'));
+  if(await limited(ipk))return send(429,ui2.forgot('Too many tries. Wait 15 minutes.'));await strike(ipk);
+  if(!mail.enabled())return send(503,ui2.forgot('Password reset by email is not switched on for this site yet. Please contact the site owner.'));
+  const user=await store.byIdx('user',email);
+  if(user){const code=String(crypto.randomInt(100000,1000000));await store.put('reset',{id:sha('rs:'+email),h:sha(code+':'+email+':'+(process.env.ENC_KEY||'')),exp:Date.now()+9e5,tries:0});
+   await mail.send({to:email,subject:'Your Velour code: '+code,text:`Your Velour code is ${code}. It works for 15 minutes. If you did not ask for it, ignore this email.`,html:mail.wrap('Your code',`<p>Use this code to choose a new password. It works for 15 minutes.</p><p style="font:400 38px/1 Georgia,serif;letter-spacing:.3em;margin:18px 0">${code}</p>`,{url:BASE+'/reset?email='+encodeURIComponent(email),label:'Enter the code'})})}
+  return go('/reset?email='+encodeURIComponent(email))}
+ if(p==='/reset'){if(M==='GET')return send(200,ui2.reset('',String(u.searchParams.get('email')||'').slice(0,120)));
+  const f=parse(await readBody(q)),email=String(f.email||'').trim().toLowerCase(),code=String(f.code||'').replace(/\D/g,''),pw=String(f.password||''),bad=(c,m)=>send(c,ui2.reset(m,email)),rk='ip:'+clientIp(q)+':rs';
+  if(await limited(rk))return bad(429,'Too many tries. Wait 15 minutes.');
+  if(pw.length<10)return bad(400,'Use a password with at least 10 characters.');
+  const rec=await store.get('reset',sha('rs:'+email));
+  if(!rec||rec.exp<Date.now()||rec.tries>=5){await strike(rk);return bad(400,'That code is not valid any more. Ask for a new one.')}
+  rec.tries++;await store.put('reset',rec);
+  const want=Buffer.from(rec.h),got=Buffer.from(sha(code+':'+email+':'+(process.env.ENC_KEY||'')));
+  if(want.length!==got.length||!crypto.timingSafeEqual(want,got)){await strike(rk);return bad(400,'That code is not right.')}
+  const user=await store.byIdx('user',email);if(!user)return bad(400,'That code is not valid any more. Ask for a new one.');
+  user.pass=pwHash(pw);user.pwv=Date.now();await store.put('user',{...user,_idx:email});await store.del('reset',rec.id);
+  return go('/login?reset=1')}
  if(p==='/signup'||p==='/login'){const isUp=p==='/signup',inv=u.searchParams.get('invite')||'';
   if(M==='GET'){let pre='';if(inv){const i=await store.get('invite',inv);if(i&&i.exp>Date.now())pre=i.email}
-   return send(200,(isUp?ui.signup:ui.login)('',inv,pre))}
+   return send(200,isUp?ui.signup('',inv,pre):ui.login('',inv,pre,u.searchParams.get('reset')?'Password changed. Sign in with your new password.':''))}
   const f=parse(await readBody(q)),email=String(f.email||'').trim().toLowerCase(),invite=f.invite||'';
   const fail=(code,msg)=>send(code,(isUp?ui.signup:ui.login)(msg,invite,email));
   if(await limited('ip:'+(q.headers['x-forwarded-for']||'').split(',')[0]+':'+email))return fail(429,'Too many tries. Wait 15 minutes.');
@@ -223,7 +248,7 @@ async function handler(q,s){
   let acctId;if(invite)acctId=await acceptInvite(invite,user);
   return go('/dashboard',{'set-cookie':setCookie(await startSession(user,acctId),secure)})}
  if(p==='/logout'){const t=cookie(q,'op_s');if(t)await store.del('session',sha(t));return go('/login',{'set-cookie':'op_s=; Max-Age=0; Path=/'})}
- if(p==='/'){return me&&!me.none?go('/dashboard'):send(200,ui.home())}
+ if(p==='/'){return me&&!me.none?go('/dashboard'):send(200,ui2.home())}
 
  if(p==='/status')return send(200,ui.status());
  // ----- dashboard: everything below is limited to the signed-in person's current account -----
@@ -251,7 +276,9 @@ async function handler(q,s){
    if(p==='/dashboard/cancel'){if(!canW)return deny();const sb=await store.get('sub',f.id);if(!sb||sb.acct!==acct.id)return send(404,'Not found');await doCancel(sb,'merchant');return back('subscriptions')}
    if(p==='/dashboard/invite'){if(!canW)return deny();const email=String(f.email||'').trim().toLowerCase();if(!emailOk(email))return send(400,await view('team',{flash:'Enter a valid email address.'}));
     const rl=['admin','viewer'].includes(f.role)?f.role:'viewer',tok=crypto.randomBytes(20).toString('hex');await store.put('invite',{id:tok,acct:acct.id,email,role:rl,exp:Date.now()+6048e5,created:Date.now()});
-    return send(200,await view('team',{flash:`Invite ready for ${email}. Send them this link (valid 7 days): ${BASE}/signup?invite=${tok}`,inviteLink:`${BASE}/signup?invite=${tok}`}))}
+    const em=await mail.send({to:email,subject:`You are invited to ${acct.name} on Velour`,text:`${user.name||user.email} invited you to ${acct.name} on Velour as ${rl}. Join here (valid 7 days): ${BASE}/signup?invite=${tok}`,html:mail.wrap('You are invited',`<p>${mail.esc(user.name||user.email)} invited you to <b>${mail.esc(acct.name)}</b> as ${rl}.</p><p>The link works for 7 days.</p>`,{url:BASE+'/signup?invite='+tok,label:'Join the team'})});
+    return send(200,await view('team',{flash:`${em.ok?'Invite emailed to '+email+'. You can also share this link':'Invite ready for '+email+'. Send them this link'} (valid 7 days): ${BASE}/signup?invite=${tok}`,inviteLink:`${BASE}/signup?invite=${tok}`}))}
+    if(false){return send(200,await view('team',{flash:`Invite ready for ${email}. Send them this link (valid 7 days): ${BASE}/signup?invite=${tok}`,inviteLink:`${BASE}/signup?invite=${tok}`}))}
    if(p==='/dashboard/invite/revoke'){if(!canW)return deny();const i=await store.get('invite',f.id);if(i&&i.acct===acct.id)await store.del('invite',i.id);return back('team')}
    if(p==='/dashboard/member/remove'){if(!isOwner)return deny();const mm=await store.get('member',acct.id+':'+f.uid);if(!mm||mm.role==='owner')return send(400,'Owners cannot be removed.');await store.del('member',mm.id);return back('team')}
    if(p==='/dashboard/store/settings'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');
