@@ -200,7 +200,7 @@ async function handler(q,s){
   if(r.state==='action')return json(200,{next:r.url});
   const y=await store.get('payment',x.id);return json(200,{next:y.status==='pending'&&y.needs_next?`/pay/${y.id}`:y.status!=='pending'&&y.return_url?join(y.return_url,`pay_id=${y.id}&status=${y.status}`):`/pay/${y.id}`,status:y.status,error:r.state==='failed'?String(r.text||'Declined').slice(0,120):undefined})}
  // ----- customer comes back from a card-form gateway (NMI): finish the payment with the one-time token -----
- if((m=p.match(/^\/bank\/return\/(\w+)\/(\w+)\/(\w+)$/))&&M==='GET'){const [,acctId,bankId,payId]=m,tok=String(u.searchParams.get('token-id')||'').slice(0,200),x=await store.get('payment',payId);
+ if((m=p.match(/^\/bank\/return\/(\w+)\/(\w+)\/(\w+)$/))&&M==='GET'){const [,acctId,bankId,payId]=m,tok=String(u.searchParams.get('token-id')||u.searchParams.get('token')||'').slice(0,200),x=await store.get('payment',payId);
   if(x&&x.acct===acctId&&x.bank_id===bankId&&x.bank_tagada&&x.tagada_pay){if(x.status==='pending'){const bk=await bankFor(acctId,bankId);let r={state:'pending'};try{r=await bk.ad.poll(bk.cfg,x.tagada_pay)}catch{}
    if(r.state==='paid')await applyBankEvent(acctId,bankId,{type:'paid',pay_id:x.id,ref:r.ref||x.tagada_pay,pi:r.ref||x.tagada_pay});else if(r.state==='failed')await applyBankEvent(acctId,bankId,{type:'failed',pay_id:x.id,reason:r.text})}
    const y=await store.get('payment',payId);return go(y.status!=='pending'&&y.return_url?join(y.return_url,`pay_id=${y.id}&status=${y.status}`):`/pay/${y.id}`)}
@@ -310,6 +310,7 @@ async function handler(q,s){
     if(ad.name==='custom')cfg.c={label:t('label').slice(0,60)||'My bank',checkout_url:t('checkout_url'),auth_header:t('auth_header')||'Authorization',auth_prefix:f.auth_prefix==null?'Bearer ':String(f.auth_prefix),body:t('body')||undefined,url_path:t('url_path'),id_path:t('id_path'),sig_header:t('sig_header')||'x-signature',event_path:t('event_path'),paid:t('paid'),failed:t('failed'),refunded:t('refunded'),pay_id_path:t('pay_id_path'),ref_path:t('ref_path'),event_id_path:t('event_id_path'),refund_url:t('refund_url'),refund_body:t('refund_body')||undefined,mode:f.mode==='live'?'live':'test'};
     if(ad.name==='manual')cfg.c={instructions:t('instructions')};
     if(ad.name==='hosted')cfg.c={url:t('url')};
+    if(ad.name==='paypal')cfg.c={client:t('client').replace(/[^\w.-]/g,'').slice(0,200),mode:f.mode==='test'?'test':'live'};
     if(ad.name==='tagada')cfg.c={storeId:t('store_id'),gmid:t('gmid').replace(/[^\w.-]/g,'').slice(0,40)||undefined,country:(t('country').toUpperCase().match(/^[A-Z]{2}$/)||['US'])[0],mode:f.mode==='test'?'test':'live'};
     if(ad.name==='nmi')cfg.c={tokkey:t('tokkey').replace(/[^\w-]/g,'').slice(0,80)||undefined,country:(t('country').toUpperCase().match(/^[A-Z]{2}$/)||['US'])[0],host:t('host').replace(/^https?:\/\//,'').replace(/\/.*$/,'')||undefined,mode:f.mode==='test'?'test':'live'};
     const a0=await store.get('account',acct.id),L0=banksOf(a0);if(L0.length>=5)return send(400,await view('bank',{flash:'You can connect up to 5 gateways.'}));
