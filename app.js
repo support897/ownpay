@@ -134,7 +134,7 @@ async function handler(q,s){
  async function openCheckout(x,mer,start,BASE){const a=await store.get('account',x.acct),L=banksOf(a);
   for(let i=start;i<(x.chain||[]).length;i++){const b=L.find(z=>z.id===x.chain[i]),ad=b&&adapters.get(b.name);if(!ad)continue;
    try{const c=await ad.checkout(JSON.parse(lib.dec(b.cfg)),x,mer.name,BASE,{returnUrl:`${BASE}/bank/return/${x.acct}/${b.id}/${x.id}`});
-    x.bank=ad.name;x.bank_id=b.id;x.ci=i;x.bank_session=c.id;x.bank_url=c.url||undefined;x.bank_form=c.form||undefined;x.bank_tagada=c.tagada||undefined;x.manual=c.manual||undefined;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now()}];return true}
+    x.bank=ad.name;x.bank_id=b.id;x.ci=i;x.bank_session=c.id;x.bank_url=c.url||undefined;x.bank_form=c.form||undefined;x.bank_tagada=c.tagada||undefined;x.bank_tok=c.tok||undefined;x.bank_country=c.country||undefined;x.manual=c.manual||undefined;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now()}];return true}
    catch(e){x.last_err=e.message;x.attempts=[...(x.attempts||[]),{bank:b.id,at:Date.now(),error:String(e.message).slice(0,200)}]}}
   return false}
  // a gateway said no: if the chain has another gateway, the next time the customer opens the payment page it moves there
@@ -170,6 +170,20 @@ async function handler(q,s){
  if((m=p.match(/^\/bank\/webhook\/(\w+)(?:\/(\w+))?$/))&&M==='POST'){const acctId=m[1],bankId=m[2]||'main',bk=await bankFor(acctId,bankId),raw=await readBody(q);if(!bk)return send(404,'no bank');
   const ev=bk.ad.normalize(bk.cfg,raw,q.headers);if(ev.bad)return send(400,'bad signature');if(ev.id&&!(await store.once('bankevent',acctId+':'+bankId+':'+ev.id)))return send(200,'dup');
   await applyBankEvent(acctId,bankId,ev);return send(200,'ok')}
+ // ----- Apple Pay file: the gateway gives the owner a file; Apple fetches it from the checkout address -----
+ if(p==='/.well-known/apple-developer-merchantid-domain-association'&&M==='GET'){const rec=await store.get('applefile',String(q.headers.host||'').toLowerCase().replace(/[^\w.:-]/g,''));if(!rec)return send(404,'Not found');s.writeHead(200,{'content-type':'text/plain','cache-control':'public,max-age=300'});return s.end(rec.content)}
+ // ----- wallets on the TagadaPay card page: asks TagadaPay which are switched on; nothing shows until they are -----
+ if((m=p.match(/^\/pay\/(\w+)\/wallets$/))&&M==='GET'){const x=await store.get('payment',m[1]),none=()=>json(200,{apple:null,google:null});if(!x||x.status!=='pending'||!x.bank_tagada||!x.bank_id)return none();
+  const bk=await bankFor(x.acct,x.bank_id),mer=await store.get('merchant',x.merchant);if(!bk||!bk.ad.wallets)return none();let w;try{w=await bk.ad.wallets(bk.cfg,String(q.headers.host||'').split(':')[0])}catch{return none()}
+  return json(200,{...w,name:mer&&mer.name||'Store',country:bk.cfg.c.country||'US',amount:x.amount,currency:x.currency})}
+ // ----- NMI wallet (Apple Pay, Google Pay): browser token in, one sale out -----
+ if((m=p.match(/^\/pay\/(\w+)\/nmiwallet$/))&&M==='POST'){const x=await store.get('payment',m[1]);if(!x||x.status!=='pending'||!x.bank_tok||!x.bank_id)return json(409,{error:'This payment cannot take a wallet now.'});
+  const f=JSON.parse((await readBody(q))||'{}'),tok=String(f.token||'').slice(0,4000);if(!tok)return json(400,{error:'Wallet details missing.'});
+  const rk='att:'+clientIp(q),rec=(await store.get('rl',rk))||{id:rk,times:[],fails:[]};rec.times=rec.times.filter(t=>t>Date.now()-6e5);rec.fails=rec.fails.filter(t=>t>Date.now()-6e5);if(rec.fails.length>=6||rec.times.length>=20)return json(429,{error:'Too many tries. Wait a few minutes.'});rec.times.push(Date.now());
+  const bk=await bankFor(x.acct,x.bank_id);if(!bk||!bk.ad.chargeToken)return json(409,{error:'Gateway not available.'});
+  let r;try{r=await bk.ad.chargeToken(bk.cfg,x,tok)}catch(e){r={ok:false,text:e.message}}
+  if(r.ok)await applyBankEvent(x.acct,x.bank_id,{type:'paid',pay_id:x.id,ref:r.ref,pi:r.ref});else{rec.fails.push(Date.now());await applyBankEvent(x.acct,x.bank_id,{type:'failed',pay_id:x.id,reason:r.text})}
+  await store.put('rl',rec);const y=await store.get('payment',x.id);return json(200,{next:y.status==='pending'&&y.needs_next?`/pay/${y.id}`:y.status!=='pending'&&y.return_url?join(y.return_url,`pay_id=${y.id}&status=${y.status}`):`/pay/${y.id}`,status:y.status,error:r.ok?undefined:String(r.text||'Declined').slice(0,120)})}
  // ----- TagadaPay: the browser tokenizes the card, Velour charges it ----- 
  if(p==='/tagada.js'&&M==='GET'){s.writeHead(200,{'content-type':'text/javascript','cache-control':'public,max-age=3600',...H});return s.end(TAGADA_JS)}
  if((m=p.match(/^\/pay\/(\w+)\/tagada$/))&&M==='POST'){const x=await store.get('payment',m[1]);if(!x||x.status!=='pending'||!x.bank_tagada||!x.bank_id)return json(409,{error:'This payment cannot take a card now.'});
@@ -295,8 +309,8 @@ async function handler(q,s){
     const t=k=>String(f[k]==null?'':f[k]).trim().slice(0,2000),cfg={key:t('key'),whsec:t('whsec')};
     if(ad.name==='custom')cfg.c={label:t('label').slice(0,60)||'My bank',checkout_url:t('checkout_url'),auth_header:t('auth_header')||'Authorization',auth_prefix:f.auth_prefix==null?'Bearer ':String(f.auth_prefix),body:t('body')||undefined,url_path:t('url_path'),id_path:t('id_path'),sig_header:t('sig_header')||'x-signature',event_path:t('event_path'),paid:t('paid'),failed:t('failed'),refunded:t('refunded'),pay_id_path:t('pay_id_path'),ref_path:t('ref_path'),event_id_path:t('event_id_path'),refund_url:t('refund_url'),refund_body:t('refund_body')||undefined,mode:f.mode==='live'?'live':'test'};
     if(ad.name==='manual')cfg.c={instructions:t('instructions')};
-    if(ad.name==='tagada')cfg.c={storeId:t('store_id'),mode:f.mode==='test'?'test':'live'};
-    if(ad.name==='nmi')cfg.c={host:t('host').replace(/^https?:\/\//,'').replace(/\/.*$/,'')||undefined,mode:f.mode==='test'?'test':'live'};
+    if(ad.name==='tagada')cfg.c={storeId:t('store_id'),gmid:t('gmid').replace(/[^\w.-]/g,'').slice(0,40)||undefined,country:(t('country').toUpperCase().match(/^[A-Z]{2}$/)||['US'])[0],mode:f.mode==='test'?'test':'live'};
+    if(ad.name==='nmi')cfg.c={tokkey:t('tokkey').replace(/[^\w-]/g,'').slice(0,80)||undefined,country:(t('country').toUpperCase().match(/^[A-Z]{2}$/)||['US'])[0],host:t('host').replace(/^https?:\/\//,'').replace(/\/.*$/,'')||undefined,mode:f.mode==='test'?'test':'live'};
     const a0=await store.get('account',acct.id),L0=banksOf(a0);if(L0.length>=5)return send(400,await view('bank',{flash:'You can connect up to 5 gateways.'}));
     const newId=L0.length===0||!L0.some(z=>z.id==='main')&&!a0.banks?'main':'b_'+crypto.randomBytes(3).toString('hex');
     let r;try{r=await ad.connect(cfg,`${BASE}/bank/webhook/${acct.id}${newId==='main'?'':'/'+newId}`)}catch(e){return send(400,await view('bank',{flash:e.message}))}
@@ -311,7 +325,11 @@ async function handler(q,s){
     mer.shopify={shop,name,method,cfg:lib.enc(JSON.stringify({token:tok,secret:sec})),since:Date.now()};await store.put('merchant',mer);
     return send(200,await view('connect',{flash:`Shopify connected: ${name}. Last step: put the instructions below into your manual payment method.`}))}
    if(p==='/dashboard/shopify/disconnect'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');delete mer.shopify;await store.put('merchant',mer);return back('connect')}
-   if(p.startsWith('/dashboard/bank/')||p.startsWith('/dashboard/routing/')){if(!isOwner)return deny();const a=await store.get('account',acct.id);a.banks=banksOf(a);delete a.bank;const L=a.banks,i=L.findIndex(z=>z.id===f.id);
+   if(p.startsWith('/dashboard/bank/')||p.startsWith('/dashboard/routing/')||p.startsWith('/dashboard/wallet/')){if(!isOwner)return deny();const a=await store.get('account',acct.id);a.banks=banksOf(a);delete a.bank;const L=a.banks,i=L.findIndex(z=>z.id===f.id);
+    if(p==='/dashboard/wallet/applefile'){const host=new URL(BASE).host.toLowerCase(),txt=String(f.content||'').trim().slice(0,20000),cur=await store.get('applefile',host);
+     if(cur&&cur.acct!==acct.id)return send(400,await view('bank',{flash:'This address already serves another account\'s Apple Pay file. Ask for your own address, like yourshop.'+host+'.'}));
+     if(!txt){if(cur)await store.del('applefile',host);return back('bank')}
+     await store.put('applefile',{id:host,acct:acct.id,content:txt});return send(200,await view('bank',{flash:'Apple Pay file saved at '+BASE+'/.well-known/apple-developer-merchantid-domain-association'}))}
     if(p==='/dashboard/bank/disconnect'){if(i<0)return send(404,'Not found');L.splice(i,1);a.routing=(a.routing||[]).map(r=>({...r,chain:r.chain.filter(z=>z!==f.id)})).filter(r=>r.chain.length);await store.put('account',a);return back('bank')}
     if(p==='/dashboard/bank/toggle'){if(i<0)return send(404,'Not found');L[i].on=L[i].on===false;await store.put('account',a);return back('bank')}
     if(p==='/dashboard/bank/weight'){if(i<0)return send(404,'Not found');L[i].w=Math.max(0,Math.min(100,Math.round(+f.w)||0));await store.put('account',a);return back('bank')}

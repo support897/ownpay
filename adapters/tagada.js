@@ -35,4 +35,9 @@ async function refund(cfg,ref){const r=await api(cfg,'POST','/payments/refund',{
 // repeat charge on a saved card (renewals), started by the merchant
 async function chargeVault(cfg,vaultId,amount,currency,orderid,v={}){const r=await api(cfg,'POST','/payments/process',{amount,currency,storeId:cfg.c.storeId,paymentInstrumentId:vaultId,customerId:v.customer,orderId:orderid,initiatedBy:'merchant',reasonType:'recurring'});
  const p=r.ok&&read(r.j);return {ok:!!done(p),ref:p&&p.id,text:p?p.subStatus||p.status:err(r)}}
-module.exports={name:'tagada',label:'TagadaPay',connect,checkout,charge,poll,refund,chargeVault,cancelSub:async()=>{},normalize:()=>({bad:true}),vaultCapable:true};
+// which wallets the store has switched on (asked of TagadaPay with the secret key, never from the browser)
+const W=require('../tagada-server');
+async function wallets(cfg,host){const r=await api(cfg,'GET','/stores/'+encodeURIComponent(cfg.c.storeId)+'/payment-setup');if(!r.ok||!r.j||!r.j.config)return {apple:null,google:null};
+ const conf=r.j.config,reg=W.findApplePayRegistration(conf,host);
+ return {apple:W.hasNativeApplePay(conf)?{reg:reg&&reg.merchantRegistrationId||null,name:reg&&reg.displayName||undefined}:null,google:W.hasNativeGooglePay(conf)&&cfg.c.gmid?{gmid:cfg.c.gmid}:null}}
+module.exports={name:'tagada',label:'TagadaPay',connect,checkout,charge,poll,wallets,refund,chargeVault,cancelSub:async()=>{},normalize:()=>({bad:true}),vaultCapable:true};

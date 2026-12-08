@@ -16,10 +16,12 @@ async function checkout(cfg,x,name,site,ctx={}){
  const first=x.name?x.name.split(' ')[0]:'',last=x.name?x.name.split(' ').slice(1).join(' '):'';
  const t=await three(cfg,`<sale>${tag('api-key',cfg.key)}${tag('redirect-url',ctx.returnUrl)}${tag('amount',major(x.amount,x.currency))}${tag('currency',x.currency)}${tag('order-id',x.id)}${tag('order-description',x.description||(x.order?`${name} order ${x.order}`:name))}<billing>${tag('first-name',first)}${tag('last-name',last)}${tag('email',x.email)}</billing>${x.mode==='subscription'?'<add-customer></add-customer>':''}</sale>`);
  if(field(t,'result')!=='1'||!field(t,'form-url'))throw new Error('NMI said: '+(field(t,'result-text')||'could not start the payment'));
- return {id:x.id,form:field(t,'form-url')}}
+ return {id:x.id,form:field(t,'form-url'),tok:(cfg.c&&cfg.c.tokkey)||undefined,country:(cfg.c&&cfg.c.country)||undefined}}
 async function complete(cfg,token){const t=await three(cfg,`<complete-action>${tag('api-key',cfg.key)}${tag('token-id',token)}</complete-action>`);
  return {ok:field(t,'result')==='1',ref:field(t,'transaction-id'),vault:field(t,'customer-vault-id'),text:field(t,'result-text')||'Declined',orderid:field(t,'order-id'),amount:field(t,'amount'),last4:(field(t,'cc-number')||'').slice(-4)||undefined}}
 async function refund(cfg,ref){const r=await direct(cfg,{type:'refund',transactionid:ref});if(r.response!=='1')throw new Error('NMI refund failed: '+(r.responsetext||'unknown'))}
 // Charge a card saved in NMI's Customer Vault (used for subscription renewals).
 async function chargeVault(cfg,vaultId,amount,currency,orderid){const r=await direct(cfg,{type:'sale',customer_vault_id:vaultId,amount:major(amount,currency),currency,orderid});return {ok:r.response==='1',ref:r.transactionid,text:r.responsetext}}
-module.exports={name:'nmi',label:'NMI',connect,checkout,complete,refund,chargeVault,cancelSub:async()=>{},normalize:()=>({bad:true}),vaultCapable:true};
+// wallet payment (Apple Pay, Google Pay): the browser gives NMI's Collect.js token, the server charges it
+async function chargeToken(cfg,x,token){const r=await direct(cfg,{type:'sale',payment_token:token,amount:major(x.amount,x.currency),currency:x.currency,orderid:x.id,email:x.email||''});return {ok:r.response==='1',ref:r.transactionid,text:r.responsetext}}
+module.exports={name:'nmi',label:'NMI',connect,checkout,complete,chargeToken,refund,chargeVault,cancelSub:async()=>{},normalize:()=>({bad:true}),vaultCapable:true};
