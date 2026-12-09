@@ -3,7 +3,7 @@ const FONTS={Inter:'Inter',Cormorant:'Cormorant Garamond',Playfair:'Playfair Dis
 const hex=(v,d='')=>/^#[0-9a-f]{6}$/i.test(String(v||'').trim())?String(v).trim():d;
 const t=(v,n)=>String(v==null?'':v).replace(/[<>]/g,'').trim().slice(0,n);
 const SHAPES={sharp:'4px',soft:'14px',round:'26px'},WIDTHS={narrow:'400px',normal:'460px',wide:'560px'},SHADOWS={none:'none',soft:'0 18px 50px -30px rgba(0,0,0,.35)',deep:'0 40px 90px -40px rgba(0,0,0,.55)'};
-const safeCss=s=>String(s||'').slice(0,3000).replace(/<\/?style[^>]*>/gi,'').replace(/@import[^;]*;?/gi,'').replace(/url\s*\([^)]*\)/gi,'').replace(/expression\s*\(/gi,'').replace(/javascript:/gi,'').replace(/behavior\s*:/gi,'');
+const safeCss=s=>String(s||'').slice(0,3000).replace(/\\([0-9a-fA-F]{1,6})\s?/g,(m,h)=>{const c=parseInt(h,16);return c>31&&c<127?String.fromCharCode(c):''}).replace(/\\/g,'').replace(/@[a-z-]+[^;{]*;?/gi,'').replace(/<\/?style[^>]*>/gi,'').replace(/@import[^;]*;?/gi,'').replace(/url\s*\([^)]*\)/gi,'').replace(/expression\s*\(/gi,'').replace(/javascript:/gi,'').replace(/behavior\s*:/gi,'');
 function clean(f,old={}){const o={...old};
  const set=(k,v)=>{if(k in f)o[k]=v};
  set('color',hex(f.color,o.color||''));set('bg',hex(f.bg,''));set('ink',hex(f.ink,''));set('cardbg',hex(f.cardbg,''));set('btntext',hex(f.btntext,''));

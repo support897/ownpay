@@ -8,6 +8,9 @@ function hostOk(u){let x;try{x=new URL(u)}catch{return false}if(process.env.ALLO
  if(h==='localhost'||h.endsWith('.local')||h.endsWith('.internal')||h.endsWith('.localhost')||!h.includes('.'))return false;
  if(/^\d+\.\d+\.\d+\.\d+$/.test(h)){const[a,b]=h.split('.').map(Number);if(a===10||a===127||a===0||a>=224||(a===169&&b===254)||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===100&&b>=64&&b<=127))return false}
  if(h.includes(':')||h.startsWith('['))return false;return true}
+// Also resolve the name and refuse private answers (stops DNS tricks).
+const isPriv=ip=>/^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|^(::1|fc|fd|fe80|::ffff:(10|127|169\.254|192\.168))/i.test(ip)||/^22[4-9]|^2[3-5]\d/.test(ip);
+async function hostOkDns(u){if(!hostOk(u))return false;if(process.env.ALLOW_PRIVATE_BANK_HOSTS==='1')return true;try{const r=await require('dns').promises.lookup(new URL(u).hostname,{all:true});return r.length>0&&!r.some(x=>isPriv(x.address))}catch{return false}}
 function fill(t,vars){if(typeof t==='string'){const m=t.match(/^\{\{(\w+)\}\}$/);if(m&&m[1] in vars)return vars[m[1]];return t.replace(/\{\{(\w+)\}\}/g,(_,k)=>k in vars?String(vars[k]):'')}
  if(Array.isArray(t))return t.map(v=>fill(v,vars));if(t&&typeof t==='object')return Object.fromEntries(Object.entries(t).map(([k,v])=>[k,fill(v,vars)]));return t}
 const DEFAULT_BODY='{"amount":"{{amount}}","currency":"{{currency}}","reference":"{{id}}","description":"{{description}}","customer_email":"{{email}}","success_url":"{{return_url}}","cancel_url":"{{cancel_url}}"}';
@@ -32,4 +35,4 @@ function normalize(cfg,raw,headers){const c=cfg.c||{};if(!verify(raw,headers[Str
  let j;try{j=JSON.parse(raw)}catch{return {bad:true}}const list=s=>String(s||'').split(',').map(v=>v.trim()).filter(Boolean),ev=String(get(j,c.event_path)),id=get(j,c.event_id_path)||crypto.createHash('sha256').update(raw).digest('hex').slice(0,24);
  const pay_id=get(j,c.pay_id_path),ref=String(get(j,c.ref_path)||pay_id||'');
  if(list(c.paid).includes(ev))return {id,type:'paid',pay_id,ref,pi:ref};if(list(c.failed).includes(ev))return {id,type:'failed',pay_id};if(list(c.refunded).includes(ev))return {id,type:'refunded',pi:ref};return {id}}
-module.exports={name:'custom',label:'Custom bank',connect,checkout,refund,cancelSub,normalize,verify,hostOk,DEFAULT_BODY};
+module.exports={name:'custom',label:'Custom bank',connect,checkout,refund,cancelSub,normalize,verify,hostOk,hostOkDns,DEFAULT_BODY};

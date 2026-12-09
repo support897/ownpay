@@ -24,8 +24,8 @@ function risk({amount,country,email,ip,rec},r){r=r||{};const flags=[];let score=
  if(email&&DISPOSABLE.includes(String(email).split('@')[1]))add(60,'throwaway email');
  if(r.review_over&&amount>r.review_over)add(50,'large amount');
  return {score,flags,decision:score>=100?'block':score>=50?'review':'allow'}}
-const key=()=>crypto.createHash('sha256').update(E.ENC_KEY||E.SESSION_SECRET||'dev-only-key').digest();
+const key=()=>crypto.createHash('sha256').update(E.ENC_KEY||E.SESSION_SECRET||(E.VERCEL?(()=>{throw new Error('ENC_KEY missing')})():'dev-only-key')).digest();
 const enc=t=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key(),iv),b=Buffer.concat([c.update(t,'utf8'),c.final()]);return [iv,c.getAuthTag(),b].map(x=>x.toString('base64')).join('.')};
 const dec=t=>{const[iv,tag,b]=t.split('.').map(x=>Buffer.from(x,'base64')),d=crypto.createDecipheriv('aes-256-gcm',key(),iv);d.setAuthTag(tag);return Buffer.concat([d.update(b),d.final()]).toString('utf8')};
-const csv=rows=>rows.map(r=>r.map(v=>{v=String(v==null?'':v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(',')).join('\n');
+const csv=rows=>rows.map(r=>r.map(v=>{v=String(v==null?'':v);if(/^[\s\u00a0\u200b]*[=+\-@]|^[\t\r]/.test(v))v="'"+v;return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(',')).join('\n');
 module.exports={CURRENCIES,digits,toMinor,fromMinor,RATES,JURISDICTIONS,tax,parseRates,risk,enc,dec,csv};
