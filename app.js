@@ -1,6 +1,6 @@
 // OwnPay: accounts, teams, stores, payments, subscriptions. One handler for local and Vercel.
 const crypto=require('crypto'),store=require('./store'),acq=require('./acquirer'),ui=require('./ui'),ui2=require('./ui2'),mail=require('./mail'),brand=require('./brand');
-const shopify=require('./shopify'),adapters=require('./adapters'),lib=require('./lib');
+const ai=require('./ai'),shopify=require('./shopify'),adapters=require('./adapters'),lib=require('./lib');
 // Each account saves its own bank keys (encrypted). This finds the right bank for an account, or null.
 const banksOf=a=>a.banks||(a.bank?[{id:'main',...a.bank,on:true}]:[]);
 const bankFor=async(acctId,bankId)=>{const a=await store.get('account',acctId);if(!a)return null;const L=banksOf(a),b=bankId?L.find(z=>z.id===bankId):L.find(z=>z.on!==false);if(!b)return null;const ad=adapters.get(b.name);if(!ad)return null;return {ad,cfg:JSON.parse(lib.dec(b.cfg)),mode:b.mode,acct:a,id:b.id}};
@@ -34,6 +34,7 @@ async function deliver(d){if(d.kind==='shopify'){try{await shopifyMark(await sto
 // Shopify login for one store. Stores that gave Velour a Client ID + secret get a fresh token on their own every day.
 async function shopCfg(mer){const sc=JSON.parse(lib.dec(mer.shopify.cfg));
  if(sc.cid&&sc.csec&&(!sc.token||!(sc.exp>Date.now()+36e5))){const t=await shopify.clientToken(mer.shopify.shop,sc.cid,sc.csec);sc.token=t.token;sc.exp=t.exp;mer.shopify.cfg=lib.enc(JSON.stringify(sc));await store.put('merchant',mer)}
+if(sc.refresh&&!(sc.exp>Date.now()+3e5)){const k=mer.id;if(!shopCfg.busy)shopCfg.busy={};const run=shopCfg.busy[k]||(shopCfg.busy[k]=(async()=>{try{const f=await store.get('merchant',mer.id),c0=JSON.parse(lib.dec(f.shopify.cfg));if(c0.exp>Date.now()+3e5)return c0;const t=await shopify.refresh(f.shopify.shop,c0.refresh,E.SHOPIFY_CLIENT_ID,E.SHOPIFY_CLIENT_SECRET),c1={...c0,...t};f.shopify.cfg=lib.enc(JSON.stringify(c1));await store.put('merchant',f);return c1}finally{delete shopCfg.busy[k]}})());Object.assign(sc,await run)}
  return {shop:mer.shopify.shop,...sc,secret:sc.secret||sc.csec||E.SHOPIFY_CLIENT_SECRET}}
 async function shopifyMark(x){if(!x||!x.shopify||x.shopify.marked)return;const m=await store.get('merchant',x.merchant);if(!m||!m.shopify)throw new Error('not connected');
  const c=await shopCfg(m);await shopify.markPaid(c,x.shopify.gid);x.shopify.marked=Date.now();await store.put('payment',x)}
@@ -119,8 +120,8 @@ async function handler(q,s){
  if(p==='/shopify/callback'&&M==='GET'){const st=await store.get('shopstate',String(u.searchParams.get('state')||'x').replace(/\W/g,'')),bad=t=>send(400,ui.notice(t));
   if(!st||st.exp<Date.now()||!E.SHOPIFY_CLIENT_ID||!shopify.verifyQuery(u.searchParams,E.SHOPIFY_CLIENT_SECRET)||u.searchParams.get('shop')!==st.shop)return bad('This connect link expired. Go back to Velour and press Connect Shopify again.');
   await store.del('shopstate',st.id);const mer=await store.get('merchant',st.merchant);if(!mer||mer.acct!==st.acct)return bad('Store not found.');
-  try{const token=await shopify.exchange(st.shop,String(u.searchParams.get('code')||''),E.SHOPIFY_CLIENT_ID,E.SHOPIFY_CLIENT_SECRET),c={shop:st.shop,token};const name=await shopify.check(c);await shopify.register(c,`${BASE}/shopify/hook/${mer.id}`);
-   mer.shopify={shop:st.shop,name,method:'Velour',cfg:lib.enc(JSON.stringify({token})),since:Date.now()};await store.put('merchant',mer)}catch(e){return bad(e.message)}
+  try{const tk=await shopify.exchange(st.shop,String(u.searchParams.get('code')||''),E.SHOPIFY_CLIENT_ID,E.SHOPIFY_CLIENT_SECRET),c={shop:st.shop,token:tk.token};await shopify.register(c,`${BASE}/shopify/hook/${mer.id}`);const name=await shopify.check(c).catch(()=>st.shop);
+   mer.shopify={shop:st.shop,name,method:'Velour',cfg:lib.enc(JSON.stringify(tk)),since:Date.now()};await store.put('merchant',mer)}catch(e){return bad(e.message)}
   return go('/dashboard?tab=connect')}
  if((m=p.match(/^\/s\/(\w+)$/))){const mer=await store.get('merchant',m[1]);if(!mer||!mer.shopify)return send(404,ui.notice('This page is not available.'));
   if(M==='POST'){const f=parse(await readBody(q)),key='shop:'+clientIp(q);if(await limited(key))return send(429,ui.shopLookup(mer,'Too many tries. Wait a few minutes.'));
@@ -164,7 +165,7 @@ async function handler(q,s){
  async function recordCustomer(x,extra={}){if(!x.email)return;const cid=x.acct+':'+sha(x.email).slice(0,16),now=Date.now(),c=(await store.get('customer',cid))||{id:cid,acct:x.acct,email:x.email,name:'',first:now,orders:0,spent:{}};
   c.orders++;c.spent[x.currency]=(c.spent[x.currency]||0)+x.amount;c.last_at=now;c.created=now;if(x.name||extra.name)c.name=x.name||extra.name||c.name;if(x.country||extra.country)c.country=x.country||extra.country;if(x.last4)c.last4=x.last4;await store.put('customer',c)}
  async function unrecordCustomer(x){if(!x.email)return;const c=await store.get('customer',x.acct+':'+sha(x.email).slice(0,16));if(!c)return;c.spent[x.currency]=Math.max(0,(c.spent[x.currency]||0)-x.amount);c.refunded=(c.refunded||0)+1;await store.put('customer',c)}
- async function doRefund(x){const bk=x.bank&&await bankFor(x.acct,x.bank_id);await (bk&&x.pi?bk.ad.refund(bk.cfg,x.pi):acq.refund(x));x.status='refunded';await store.put('payment',x);await unrecordCustomer(x);await hook(x,'payment.refunded')}
+ async function doRefund(x){const bk=x.bank&&await bankFor(x.acct,x.bank_id);await (bk&&x.pi?bk.ad.refund(bk.cfg,x.pi):acq.refund(x));x.status='refunded';x.refunded_at=Date.now();await store.put('payment',x);await unrecordCustomer(x);await hook(x,'payment.refunded')}
  async function doCancel(sb,reason){if(sb.status==='canceled')return;const bk=sb.bank_sub&&await bankFor(sb.acct,sb.bank_id);if(bk)await bk.ad.cancelSub(bk.cfg,sb.bank_sub).catch(()=>{});sb.status='canceled';await store.put('sub',sb);await hook(sb,'subscription.canceled',{subscription:sb.id,reason})}
 
  async function applyBankEvent(acctId,bankId,ev){
@@ -176,7 +177,7 @@ async function handler(q,s){
   else if(ev.type==='renewed'){const sb=await bySub(ev.sub);if(sb){sb.status='active';sb.next=Date.now()+stepMs(sb);sb.invoices.push({at:Date.now(),amount:ev.amount,status:'paid'});await store.put('sub',sb);await hook(sb,'invoice.paid',{subscription:sb.id})}}
   else if(ev.type==='renewal_failed'){const sb=await bySub(ev.sub);if(sb){sb.status='past_due';sb.tries=(sb.tries||0)+1;sb.invoices.push({at:Date.now(),amount:ev.amount,status:'failed'});await store.put('sub',sb);await hook(sb,'invoice.failed',{subscription:sb.id,attempt:sb.tries})}}
   else if(ev.type==='canceled'){const sb=await bySub(ev.sub);if(sb&&sb.status!=='canceled'){sb.status='canceled';await store.put('sub',sb);await hook(sb,'subscription.canceled',{subscription:sb.id,reason:ev.reason||'bank'})}}
-  else if(ev.type==='refunded'){const x=await store.byIdx('payment',ev.pi);if(mine(x)&&x.status==='paid'){x.status='refunded';await store.put('payment',x);await unrecordCustomer(x);await hook(x,'payment.refunded')}}
+  else if(ev.type==='refunded'){const x=await store.byIdx('payment',ev.pi);if(mine(x)&&x.status==='paid'){x.status='refunded';x.refunded_at=Date.now();await store.put('payment',x);await unrecordCustomer(x);await hook(x,'payment.refunded')}}
  }
  // ----- bank webhook: one address per gateway, checked with that gateway's own secret (the first gateway keeps the old address) -----
  if((m=p.match(/^\/bank\/webhook\/(\w+)(?:\/(\w+))?$/))&&M==='POST'){const acctId=m[1],bankId=m[2]||'main',bk=await bankFor(acctId,bankId),raw=await readBody(q);if(!bk)return send(404,'no bank');
@@ -292,7 +293,7 @@ async function handler(q,s){
    const fresh=await store.get('account',acct.id),banks=(fresh?banksOf(fresh):[]).map(b=>{const ad=adapters.get(b.name);return {id:b.id,name:b.name,label:b.label||(ad&&ad.label)||b.name,mode:b.mode,since:b.since,on:b.on!==false,w:b.w||0,vault:!!(ad&&ad.vaultCapable)}}),routing=(fresh&&fresh.routing)||[],bankInfo=banks.find(b=>b.on)||null;
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
    const members=[];for(const mm of mem){const uu=await store.get('user',mm.uid);if(uu)members.push({uid:uu.id,name:uu.name,email:uu.email,role:mm.role,me:uu.id===user.id})}
-   return ui.dash({tab,user,acct,role,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,...extra})};
+   return ui.dash({tab,user,acct,role,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,ai:((fresh&&fresh.ai)||[]).map(c=>({id:c.id,provider:c.provider,label:c.label,model:c.model})),...extra})};
   if(M==='POST'&&p.startsWith('/dashboard/account/')){const f=parse(await readBody(q)),flash=async m=>send(200,await view_('account',{flash:m})),view_=(t,e)=>view(t,e);
    if(p==='/dashboard/account/name'){const n=String(f.name||'').trim().slice(0,60);if(!n)return await flash('Type your name.');await store.put('user',{...user,name:n,_idx:user.email});return await flash('Saved.')}
    if(p==='/dashboard/account/password'){if(!pwOk(String(f.current||''),user.pass))return await flash('Your current password is not right.');const pw=String(f.password||'');if(pw.length<10)return await flash('Use at least 10 characters.');
@@ -355,6 +356,17 @@ async function handler(q,s){
     const shop=shopify.cleanShop(/\./.test(String(f.shop||''))?f.shop:String(f.shop||'').trim()+'.myshopify.com');if(!E.SHOPIFY_CLIENT_ID)return send(400,await view('connect',{flash:'One-click connect is not switched on yet. Use the Client ID option below.'}));
     if(!shopify.shopOk(shop))return send(400,await view('connect',{flash:'Type your store name, like yourstore'}));
     const sid=rid('ss_');await store.put('shopstate',{id:sid,acct:acct.id,merchant:mer.id,shop,exp:Date.now()+6e5});return go(shopify.authUrl(shop,E.SHOPIFY_CLIENT_ID,`${BASE}/shopify/callback`,sid))}
+   if(p==='/dashboard/ai/connect'){if(!canW)return deny();const pv=String(f.provider||''),key=String(f.key||'').trim();if(!ai.PROVIDERS[pv]||key.length<8)return send(400,await view('studio',{flash:'Paste the key from your AI account.'}));
+    let r;try{r=await ai.check(pv,key)}catch(e){return send(400,await view('studio',{flash:e.message}))}
+    const a=await store.get('account',acct.id);a.ai=(a.ai||[]).filter(c=>c.provider!==pv);a.ai.push({id:rid('ai_'),provider:pv,label:ai.PROVIDERS[pv].label,model:r.model,key:lib.enc(key),since:Date.now()});await store.put('account',a);
+    return send(200,await view('studio',{flash:`${ai.PROVIDERS[pv].label} connected. It will use ${r.model}.`}))}
+   if(p==='/dashboard/ai/disconnect'){if(!canW)return deny();const a=await store.get('account',acct.id);a.ai=(a.ai||[]).filter(c=>c.id!==f.id);await store.put('account',a);return back('studio')}
+   if(p==='/dashboard/ai/generate'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');const a=await store.get('account',acct.id),c=(a.ai||[]).find(z=>z.id===f.ai);if(!c)return send(400,await view('studio',{flash:'Choose a connected AI.'}));
+    const key='ai:'+acct.id;if(await limited(key))return send(429,await view('studio',{flash:'Too many tries. Wait a few minutes.'}));await strike(key);
+    const brief=String(f.brief||'').trim().slice(0,800);let res;try{res={mid:mer.id,r:await ai.design(c.provider,lib.dec(c.key),c.model,brief)}}catch(e){res={mid:mer.id,error:e.message}}
+    return send(200,await view('studio',{aiResult:res,aiBrief:brief}))}
+   if(p==='/dashboard/ai/apply'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');let r;try{r=ai.parse(f.json)}catch{return back('studio')}
+    mer.brand={...(mer.brand||{}),color:r.color||(mer.brand&&mer.brand.color)||'',message:r.message,button:r.button};mer.funnel={headline:r.headline,bullets:r.bullets,upsell:r.upsell,thanks:r.thanks};await store.put('merchant',mer);return send(200,await view('studio',{flash:`Saved. ${mer.name} checkout now uses this look.`}))}
    if(p==='/dashboard/store/brand'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');
     const t=(v,n)=>String(v||'').trim().slice(0,n);mer.brand={color:/^#[0-9a-f]{6}$/i.test(t(f.color,7))?t(f.color,7):'',logo:cleanUrl(t(f.logo,300))||'',message:t(f.message,160),button:t(f.button,24),return_url:cleanUrl(t(f.return_url,300))||''};await store.put('merchant',mer);return back('connect')}
    if(p==='/dashboard/shopify/disconnect'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');delete mer.shopify;await store.put('merchant',mer);return back('connect')}
@@ -380,8 +392,8 @@ async function handler(q,s){
    else if(t==='subscriptions')rows=[['id','order','currency','amount','interval','status','next']].concat((await store.list('sub',acct.id)).map(x=>[x.id,x.order,x.currency,lib.fromMinor(x.amount,x.currency),x.interval,x.status,x.next?iso(x.next):'']));
    else return send(404,'Not found');
    s.writeHead(200,{'content-type':'text/csv; charset=utf-8','content-disposition':`attachment; filename="velour-${t}.csv"`,'cache-control':'no-store'});return s.end(lib.csv(rows))}
-  const tab=['overview','payments','customers','subscriptions','links','connect','bank','team','guide','account'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
-  return send(200,await view(tab))}
+  const tab=['overview','studio','payments','customers','subscriptions','links','connect','bank','team','guide','account'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
+  return send(200,await view(tab,{range:+u.searchParams.get('range')||30,data:u.searchParams.get('data')||''}))}
  send(404,ui.home())
  }catch(e){console.error(e);if(!s.headersSent)s.writeHead(500,{'content-type':'application/json'});s.end(JSON.stringify({error:'Something went wrong'}))}
 }
