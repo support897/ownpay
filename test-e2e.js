@@ -14,7 +14,7 @@ http.createServer(handler).listen(3559,async()=>{try{
  // link + branded checkout
  let r=await P('/dashboard/theme-x',{});
  r=await P('/dashboard/store/theme',{id:mer.id,color:'#a33b5e',bg:'#fff5f7',font:'Playfair',shape:'round',message:'Fresh roses',headline:'Roses weekly',bullets:'Free delivery\nCancel any time',button:'Reserve',footer:'Safe and private',logo:'https://example.com/l.png',logosize:'40'});
- d=await Gt('/dashboard?tab=studio');ok(d.t.includes('Design by hand')&&d.t.includes('Fresh roses'),'studio saved theme shows');
+ d=await Gt('/dashboard?tab=studio');ok(d.t.includes('Design by hand')&&d.t.includes('Fresh roses')&&d.t.includes('Choose store')&&d.t.includes('All stores'),'studio saved theme shows; store switcher in header');
  await P('/dashboard/link',{merchant:mer.id,name:'Rose box',amount:'49',currency:'USD'});const lk=(await store.list('link',acct.id))[0];ok(!!lk,'link created');
  d=await Gt('/l/'+lk.id);ok(d.s===200&&d.t.includes('#a33b5e')&&d.t.includes('Playfair')&&d.t.includes('Fresh roses')&&d.t.includes('Free delivery')&&d.t.includes('height:40px'),'link page wears the saved theme');
  // customer flow
