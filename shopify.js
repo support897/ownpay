@@ -16,4 +16,10 @@ async function markPaid(c,gid){const d=await gql(c,'mutation($i:OrderMarkAsPaidI
  const e=d.orderMarkAsPaid.userErrors;if(e&&e.length&&!/already|paid/i.test(e[0].message))throw new Error(e[0].message);return true}
 const note=(c,gid,text)=>gql(c,'mutation($i:OrderInput!){ orderUpdate(input:$i){ userErrors{ message } } }',{i:{id:gid,note:text}}).catch(()=>{});
 const instructions=(site,merId)=>`Pay securely by card or bank here: ${site}/s/${merId}  (enter your order number and email)`;
-module.exports={gql,verify,check,register,markPaid,note,shopOk,cleanShop,instructions};
+async function clientToken(shop,cid,csec){const r=await fetch(`${base(shop)}/admin/oauth/access_token`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({client_id:cid,client_secret:csec,grant_type:'client_credentials'}),signal:AbortSignal.timeout(15000),redirect:'error'});
+ const j=await r.json().catch(()=>({}));if(!r.ok||!j.access_token)throw new Error('Shopify did not accept the Client ID and Client secret. Copy both again from the Dev Dashboard, and install the app on this store first.');return {token:j.access_token,exp:Date.now()+(+j.expires_in||86400)*1000}}
+async function exchange(shop,code,cid,csec){const r=await fetch(`${base(shop)}/admin/oauth/access_token`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({client_id:cid,client_secret:csec,code}),signal:AbortSignal.timeout(15000),redirect:'error'});
+ const j=await r.json().catch(()=>({}));if(!r.ok||!j.access_token)throw new Error('Shopify did not finish the connection. Please try again.');return j.access_token}
+const verifyQuery=(params,secret)=>{const h=params.get('hmac');if(!h||!secret)return false;const msg=[...params.entries()].filter(([k])=>k!=='hmac').sort((a,b)=>a[0]<b[0]?-1:1).map(([k,v])=>k+'='+v).join('&'),w=crypto.createHmac('sha256',secret).update(msg).digest('hex'),a=Buffer.from(h),b=Buffer.from(w);return a.length===b.length&&crypto.timingSafeEqual(a,b)};
+const authUrl=(shop,cid,redirect,state)=>`https://${shop}/admin/oauth/authorize?client_id=${encodeURIComponent(cid)}&scope=read_orders,write_orders&redirect_uri=${encodeURIComponent(redirect)}&state=${state}`;
+module.exports={clientToken,exchange,verifyQuery,authUrl,gql,verify,check,register,markPaid,note,shopOk,cleanShop,instructions};

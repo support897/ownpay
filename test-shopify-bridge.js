@@ -3,6 +3,7 @@ const http=require('http'),crypto=require('crypto'),{spawn}=require('child_proce
 const DB='/tmp/ownpay-test-shop.json';fs.rmSync(DB,{force:true});const G='http://localhost:3777',SH='http://localhost:5888';let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));const calls=[];let failMark=0;
 const shop=http.createServer((q,s)=>{let d='';q.on('data',c=>d+=c);q.on('end',()=>{const b=JSON.parse(d||'{}');calls.push({tok:q.headers['x-shopify-access-token'],q:b.query,v:b.variables,url:q.url});s.setHeader('content-type','application/json');
+ if(/oauth\/access_token/.test(q.url))return s.end(JSON.stringify(b.client_secret==='wrong'?{}:{access_token:'tok_'+(b.grant_type||'code'),expires_in:86400}));
  if(q.headers['x-shopify-access-token']==='bad'){s.statusCode=401;return s.end('{}')}
  if(/orderMarkAsPaid/.test(b.query)){if(failMark>0){failMark--;return s.end(JSON.stringify({data:{orderMarkAsPaid:{order:null,userErrors:[{message:'temporary trouble'}]}}}))}return s.end(JSON.stringify({data:{orderMarkAsPaid:{order:{id:b.variables.i.id},userErrors:[]}}}))}
  if(/webhookSubscriptionCreate/.test(b.query))return s.end(JSON.stringify({data:{webhookSubscriptionCreate:{webhookSubscription:{id:'gid://wh/1'},userErrors:[]}}}));
@@ -49,8 +50,21 @@ const lookup=(mid,order,email)=>fetch(G+'/s/'+mid,{method:'POST',redirect:'manua
  ok((await wh(A.id,order(5),'bsecret')).status===401,"B's secret cannot send orders to A");
  ok((await wh(B.id,order(5),SEC)).status===401,"A's secret cannot send orders to B");
  ok((await lookup(B.id,'1001','buyer@x.test')).status===404,"B's order page cannot see A's orders");
- // no bank -> never practice-pay a real order
+ // no bank -> practice pay link only, never marked paid
  const C=await acct('c@c.test');await post(C,'/dashboard/shopify/connect',{id:C.id,shop:'c.myshopify.com',token:'shpat_c',secret:'csecret',method:METHOD});
- ok(await (await wh(C.id,order(7),'csecret')).text()==='not created'&&(await lookup(C.id,'1007','buyer@x.test')).status===404,'no bank connected: no practice payment is made for a real order');
+ ok(await (await wh(C.id,order(7),'csecret')).text()==='ok'&&(await lookup(C.id,'1007','buyer@x.test')).status===303,'no bank: a practice pay link is made (the bug is fixed)');
+ ok(calls.some(c=>/orderUpdate/.test(c.q)&&/PRACTICE/.test(JSON.stringify(c.v))),'note on the order says practice');
+ ok(!calls.some(c=>/orderMarkAsPaid/.test(c.q)&&/1007/.test(JSON.stringify(c.v))),'practice payment never marks the order paid');
+ // Client ID + secret: Velour gets its own token
+ const D=await acct('d@d.test');ok((await post(D,'/dashboard/shopify/connect',{id:D.id,shop:'d.myshopify.com',client_id:'cid',client_secret:'wrong'})).status===400,'wrong client secret refused');
+ ok((await post(D,'/dashboard/shopify/connect',{id:D.id,shop:'d.myshopify.com',client_id:'cid',client_secret:'dsecret'})).status===200,'connects with Client ID + secret');
+ ok(calls.some(c=>/webhookSubscriptionCreate/.test(c.q)&&c.tok==='tok_client_credentials'),'Velour used a token it fetched itself');
+ ok(await (await wh(D.id,order(8,{payment_gateway_names:['Velour']}),'dsecret')).text()==='ok','webhook signed with the client secret works, default method name is Velour');
+ // custom checkout look
+ await post(D,'/dashboard/store/brand',{id:D.id,color:'#112233',message:'Thanks for shopping',button:'Complete',return_url:'https://shop.test/thanks',logo:'javascript:alert(1)'});
+ const pl=await fetch(G+'/s/'+D.id,{method:'POST',redirect:'manual',headers:F(),body:new URLSearchParams({order:'1008',email:'buyer@x.test'})}),pgx=await fetch(G+(pl.headers.get('location')||'/s/'+D.id)).then(r=>r.text());
+ ok(pgx.includes('--forest:#112233')&&pgx.includes('Thanks for shopping')&&pgx.includes('Complete')&&!pgx.includes('javascript:'),'store color, message, button word applied; bad logo link dropped');
+ // one-click connect
+ const oc=await post(D,'/dashboard/shopify/oauth',{id:D.id,shop:'d'});ok(oc.status===400,'one-click says clearly when it is not switched on');
  ok((await fetch(G+'/s/'+A.id.replace(/.$/,'z'))).status===404,'unknown store page is 404');
  console.log(`\n${pass} passed, ${fail} failed`);srv.kill();shop.close();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})().catch(e=>{console.error(e);srv.kill();process.exit(1)});
