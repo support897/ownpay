@@ -117,6 +117,7 @@ img,svg,video{max-width:100%}.app{padding-left:max(16px,env(safe-area-inset-left
 @media(pointer:coarse){button,.btn,.mini,select,input,summary,.pills a{min-height:44px}.tabs a{min-height:48px}}
 @media(max-height:480px) and (orientation:landscape) and (max-width:900px){.tabs{position:static;margin-bottom:16px;border:0;border-bottom:1px solid var(--line);padding:0}.tabs a{flex-direction:row;font-size:13px;padding:10px 12px}.app{padding-bottom:40px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.prof>div,.prof h2,.prof p{min-width:0;overflow-wrap:anywhere}.prof{flex-wrap:wrap}
 @media print{.tabs,.gcard,.top{display:none}body{background:#fff}}
 
 `;
