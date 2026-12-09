@@ -18,7 +18,7 @@ const pwOk=(pw,h)=>{try{const[s,k]=h.split(':'),b=crypto.scryptSync(pw,Buffer.fr
 const INTERVALS={day:864e5,week:6048e5,month:2592e6,year:31536e6};
 const stepMs=x=>x.interval_ms||INTERVALS[x.interval]||2592e6;
 const RETRY_MS=+E.RETRY_MS||3*864e5,MAX_TRIES=3;
-const WRITERS=['owner','admin'];
+const WRITERS=['owner','admin'],RL=require('./roles');
 const readBody=async q=>{let d='';for await(const c of q){d+=c;if(d.length>2e5)break}return d};
 const parse=raw=>{try{return JSON.parse(raw||'{}')}catch{return Object.fromEntries(new URLSearchParams(raw))}};
 const cookie=(q,n)=>((q.headers.cookie||'').split(/;\s*/).find(c=>c.startsWith(n+'='))||'').slice(n.length+1);
@@ -84,13 +84,15 @@ async function handler(q,s){
  // ----- public: checkout page -----
  let m=p.match(/^\/pay\/(\w+)$/);
  if(m){const x=await store.get('payment',m[1]);if(!x)return send(404,'Not found');const mer=await store.get('merchant',x.merchant);
+  if(M==='GET'&&!x.viewed_at&&x.status==='pending'){x.viewed_at=Date.now();await store.put('payment',x)}
+  if(M==='POST'&&!x.started_at)x.started_at=Date.now();
   if(M==='POST'){if(x.bank||(x.status!=='pending'&&x.status!=='failed'))return go(`/pay/${x.id}`);
    const f=parse(await readBody(q));if(!x.email&&emailOk(String(f.email||'').trim()))x.email=String(f.email).trim().toLowerCase();if(f.name&&!x.name)x.name=String(f.name).slice(0,80);
    const ip=clientIp(q),rk='att:'+ip,rec=(await store.get('rl',rk))||{id:rk,times:[],fails:[]},rsk=lib.risk({amount:x.amount,country:x.country,email:x.email,ip,rec},rcfg(mer.risk,x.currency));
    rec.times=[...rec.times.filter(t=>t>Date.now()-6e5),Date.now()];rec.fails=rec.fails.filter(t=>t>Date.now()-6e5);
    if(rsk.decision==='block'){x.risk=rsk;await store.put('rl',rec);await store.put('payment',x);return send(429,ui.checkout(x,mer,{notice:'This payment was paused for your safety. Wait a few minutes and try again, or contact the store.'}))}
    const t=await acq.tokenize(f);let r={ok:false};if(t.ok)r=await acq.charge(t.token,t.last4,x.amount,false);
-   x.status=r.ok?'paid':'failed';x.ref=r.ref;x.last4=t.last4;x.risk=rsk;if(!r.ok)rec.fails.push(Date.now());await store.put('rl',rec);
+   x.status=r.ok?'paid':'failed';x.method='card';if(!r.ok)x.fail_reason=r.reason||'Card declined';x.ref=r.ref;x.last4=t.last4;x.risk=rsk;if(!r.ok)rec.fails.push(Date.now());await store.put('rl',rec);
    if(r.ok&&x.mode==='subscription'){const id=rid('sub_');await store.put('sub',{id,acct:x.acct,merchant:x.merchant,order:x.order,amount:x.amount,currency:x.currency,interval:x.interval,interval_ms:x.interval_ms,token:t.token,last4:t.last4,email:x.email,status:'active',next:Date.now()+stepMs(x),tries:0,webhook_url:x.webhook_url,invoices:[{at:Date.now(),amount:x.amount,status:'paid',ref:r.ref}],created:Date.now()});x.subscription=id}
    await store.put('payment',x);if(r.ok)await recordCustomer(x);await hook(x,r.ok?'payment.paid':'payment.failed',{subscription:x.subscription,tax:x.tax,subtotal:x.subtotal,currency:x.currency,risk:x.risk&&x.risk.decision});
    return go(x.return_url?join(x.return_url,`pay_id=${x.id}&status=${x.status}`):`/pay/${x.id}`)}
@@ -195,7 +197,7 @@ async function handler(q,s){
   try{return json(200,await bk.ad.appleSession(bk.cfg,String(f.url||''),String(q.headers['x-forwarded-host']||q.headers.host||'').split(':')[0]))}catch(e){return json(502,{error:'Apple Pay could not start.'})}}
  // ----- NMI wallet (Apple Pay, Google Pay): browser token in, one sale out -----
  if((m=p.match(/^\/pay\/(\w+)\/nmiwallet$/))&&M==='POST'){const x=await store.get('payment',m[1]);if(!x||x.status!=='pending'||!(x.bank_tok||x.bank_own)||!x.bank_id)return json(409,{error:'This payment cannot take a wallet now.'});
-  const f=JSON.parse((await readBody(q))||'{}'),kind=f.apple?'apple':f.google?'google':'',tok=String(f.token||f.apple||f.google||'').slice(0,20000);if(!tok)return json(400,{error:'Wallet details missing.'});if(kind&&!(x.bank_own&&x.bank_own[kind]))return json(409,{error:'That wallet is not on.'});
+  const f=JSON.parse((await readBody(q))||'{}'),kind=f.apple?'apple':f.google?'google':'',tok=String(f.token||f.apple||f.google||'').slice(0,20000);if(!tok)return json(400,{error:'Wallet details missing.'});if(kind&&!(x.bank_own&&x.bank_own[kind]))return json(409,{error:'That wallet is not on.'});x.started_at=x.started_at||Date.now();x.method=kind||'card';
   const rk='att:'+clientIp(q),rec=(await store.get('rl',rk))||{id:rk,times:[],fails:[]};rec.times=rec.times.filter(t=>t>Date.now()-6e5);rec.fails=rec.fails.filter(t=>t>Date.now()-6e5);if(rec.fails.length>=6||rec.times.length>=20)return json(429,{error:'Too many tries. Wait a few minutes.'});rec.times.push(Date.now());
   const bk=await bankFor(x.acct,x.bank_id);if(!bk||!bk.ad.chargeToken)return json(409,{error:'Gateway not available.'});
   let r;try{r=kind?await bk.ad.chargeWallet(bk.cfg,x,kind,tok):await bk.ad.chargeToken(bk.cfg,x,tok)}catch(e){r={ok:false,text:e.message}}
@@ -286,14 +288,14 @@ async function handler(q,s){
  if(p.startsWith('/dashboard')){
   if(!me)return send(401,ui.login('',''));
   if(me.none)return send(403,ui.login('You no longer have access to any workspace. Ask an owner for a new invite.',''));
-  const{user,acct,role,accounts}=me,canW=WRITERS.includes(role),isOwner=role==='owner',wantJson=(q.headers.accept||'').includes('application/json');
+  const{user,acct,role,accounts}=me,can=RL.can(role),canW=!!can.build,isOwner=role==='owner',wantJson=(q.headers.accept||'').includes('application/json');
   const back=t=>go(`/dashboard?tab=${t}`),deny=()=>send(403,'You do not have permission to do that.');
   const view=async(tab,extra={})=>{
    const [payments,subs,merchants,mem,invs,customers,links]=await Promise.all([store.list('payment',acct.id),store.list('sub',acct.id),store.list('merchant',acct.id),store.list('member',acct.id),store.list('invite',acct.id),store.list('customer',acct.id),store.list('link',acct.id)]);
    const fresh=await store.get('account',acct.id),banks=(fresh?banksOf(fresh):[]).map(b=>{const ad=adapters.get(b.name);return {id:b.id,name:b.name,label:b.label||(ad&&ad.label)||b.name,mode:b.mode,since:b.since,on:b.on!==false,w:b.w||0,vault:!!(ad&&ad.vaultCapable)}}),routing=(fresh&&fresh.routing)||[],bankInfo=banks.find(b=>b.on)||null;
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
    const members=[];for(const mm of mem){const uu=await store.get('user',mm.uid);if(uu)members.push({uid:uu.id,name:uu.name,email:uu.email,role:mm.role,me:uu.id===user.id})}
-   return ui.dash({tab,user,acct,role,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,ai:((fresh&&fresh.ai)||[]).map(c=>({id:c.id,provider:c.provider,label:c.label,model:c.model})),...extra})};
+   return ui.dash({tab,user,acct,role,can,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,ai:((fresh&&fresh.ai)||[]).map(c=>({id:c.id,provider:c.provider,label:c.label,model:c.model})),...extra})};
   if(M==='POST'&&p.startsWith('/dashboard/account/')){const f=parse(await readBody(q)),flash=async m=>send(200,await view_('account',{flash:m})),view_=(t,e)=>view(t,e);
    if(p==='/dashboard/account/name'){const n=String(f.name||'').trim().slice(0,60);if(!n)return await flash('Type your name.');await store.put('user',{...user,name:n,_idx:user.email});return await flash('Saved.')}
    if(p==='/dashboard/account/password'){if(!pwOk(String(f.current||''),user.pass))return await flash('Your current password is not right.');const pw=String(f.password||'');if(pw.length<10)return await flash('Use at least 10 characters.');
@@ -311,15 +313,16 @@ async function handler(q,s){
    if(p==='/dashboard/roll'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');
     const key='sk_test_'+crypto.randomBytes(16).toString('hex');Object.assign(mer,{prefix:key.slice(0,14),whsec:'whsec_'+crypto.randomBytes(16).toString('hex'),_idx:sha(key)});await store.put('merchant',mer);
     return send(200,await view('connect',{reveal:{name:mer.name,key,whsec:mer.whsec,rolled:true}}))}
-   if(p==='/dashboard/refund'){if(!canW)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id)return send(404,'Not found');if(x.status==='paid'){try{await doRefund(x)}catch(e){return send(502,await view('payments',{flash:e.message}))}}return back('payments')}
-   if(p==='/dashboard/payment/paid'){if(!canW)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id||x.bank!=='manual'&&x.bank!=='hosted')return send(404,'Not found');if(x.status==='pending'){x.status='paid';x.ref='manual';await store.put('payment',x);await recordCustomer(x);await hook(x,'payment.paid',{tax:x.tax,subtotal:x.subtotal,currency:x.currency})}return back('payments')}
-   if(p==='/dashboard/cancel'){if(!canW)return deny();const sb=await store.get('sub',f.id);if(!sb||sb.acct!==acct.id)return send(404,'Not found');await doCancel(sb,'merchant');return back('subscriptions')}
-   if(p==='/dashboard/invite'){if(!canW)return deny();const email=String(f.email||'').trim().toLowerCase();if(!emailOk(email))return send(400,await view('team',{flash:'Enter a valid email address.'}));
-    const rl=['admin','viewer'].includes(f.role)?f.role:'viewer',tok=crypto.randomBytes(20).toString('hex');await store.put('invite',{id:tok,acct:acct.id,email,role:rl,exp:Date.now()+6048e5,created:Date.now()});
+   if(p==='/dashboard/refund'){if(!can.money)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id)return send(404,'Not found');if(x.status==='paid'){try{await doRefund(x)}catch(e){return send(502,await view('payments',{flash:e.message}))}}return back('payments')}
+   if(p==='/dashboard/payment/paid'){if(!can.money)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id||x.bank!=='manual'&&x.bank!=='hosted')return send(404,'Not found');if(x.status==='pending'){x.status='paid';x.ref='manual';await store.put('payment',x);await recordCustomer(x);await hook(x,'payment.paid',{tax:x.tax,subtotal:x.subtotal,currency:x.currency})}return back('payments')}
+   if(p==='/dashboard/cancel'){if(!can.money)return deny();const sb=await store.get('sub',f.id);if(!sb||sb.acct!==acct.id)return send(404,'Not found');await doCancel(sb,'merchant');return back('subscriptions')}
+   if(p==='/dashboard/invite'){if(!can.team)return deny();const email=String(f.email||'').trim().toLowerCase();if(!emailOk(email))return send(400,await view('team',{flash:'Enter a valid email address.'}));
+    const rl=can.grant.includes(f.role)?f.role:'',tok=crypto.randomBytes(20).toString('hex');if(!rl)return deny();await store.put('invite',{id:tok,acct:acct.id,email,role:rl,exp:Date.now()+6048e5,created:Date.now()});
     const em=await mail.send({to:email,subject:`You are invited to ${acct.name} on Velour`,text:`${user.name||user.email} invited you to ${acct.name} on Velour as ${rl}. Join here (valid 7 days): ${BASE}/signup?invite=${tok}`,html:mail.wrap('You are invited',`<p>${mail.esc(user.name||user.email)} invited you to <b>${mail.esc(acct.name)}</b> as ${rl}.</p><p>The link works for 7 days.</p>`,{url:BASE+'/signup?invite='+tok,label:'Join the team'})});
     return send(200,await view('team',{flash:`${em.ok?'Invite emailed to '+email+'. You can also share this link':'Invite ready for '+email+'. Send them this link'} (valid 7 days): ${BASE}/signup?invite=${tok}`,inviteLink:`${BASE}/signup?invite=${tok}`}))}
     if(false){return send(200,await view('team',{flash:`Invite ready for ${email}. Send them this link (valid 7 days): ${BASE}/signup?invite=${tok}`,inviteLink:`${BASE}/signup?invite=${tok}`}))}
-   if(p==='/dashboard/invite/revoke'){if(!canW)return deny();const i=await store.get('invite',f.id);if(i&&i.acct===acct.id)await store.del('invite',i.id);return back('team')}
+   if(p==='/dashboard/invite/revoke'){if(!can.team)return deny();const i=await store.get('invite',f.id);if(i&&i.acct===acct.id)await store.del('invite',i.id);return back('team')}
+   if(p==='/dashboard/member/role'){if(!isOwner)return deny();const mm=await store.get('member',acct.id+':'+f.uid);if(!mm||mm.role==='owner'||!RL.INVITABLE.includes(f.role))return send(400,'Not allowed');mm.role=f.role;await store.put('member',mm);return back('team')}
    if(p==='/dashboard/member/remove'){if(!isOwner)return deny();const mm=await store.get('member',acct.id+':'+f.uid);if(!mm||mm.role==='owner')return send(400,'Owners cannot be removed.');await store.del('member',mm.id);return back('team')}
    if(p==='/dashboard/store/settings'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');
     const cc=v=>String(v||'').trim().toUpperCase(),amt=v=>{const n=parseFloat(v);return n>0?n:0};
@@ -393,7 +396,7 @@ async function handler(q,s){
    else return send(404,'Not found');
    s.writeHead(200,{'content-type':'text/csv; charset=utf-8','content-disposition':`attachment; filename="velour-${t}.csv"`,'cache-control':'no-store'});return s.end(lib.csv(rows))}
   const tab=['overview','studio','payments','customers','subscriptions','links','connect','bank','team','guide','account'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
-  return send(200,await view(tab,{range:+u.searchParams.get('range')||30,data:u.searchParams.get('data')||''}))}
+  return send(200,await view(tab,{range:+u.searchParams.get('range')||30,data:u.searchParams.get('data')||'',store:u.searchParams.get('store')||''}))}
  send(404,ui.home())
  }catch(e){console.error(e);if(!s.headersSent)s.writeHead(500,{'content-type':'application/json'});s.end(JSON.stringify({error:'Something went wrong'}))}
 }

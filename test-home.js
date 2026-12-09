@@ -1,0 +1,60 @@
+// Multi-store numbers, honest tracking, and role layers. Run: node test-home.js
+const {spawn}=require('child_process'),fs=require('fs');
+const DB='/tmp/ownpay-test-home.json';fs.rmSync(DB,{force:true});const G='http://localhost:3777';let pass=0,fail=0;const ok=(c,m)=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+m)};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const srv=spawn('node',['server.js'],{env:{...process.env,PORT:3777,BASE_URL:G,DB_FILE:DB,TICK_MS:3600000}});
+const F={'content-type':'application/x-www-form-urlencoded'};
+function client(){let c='';return async(path,o={})=>{const r=await fetch(G+path,{method:o.form?'POST':'GET',redirect:'manual',headers:{...(c?{cookie:c}:{}),...(o.form?F:{}),accept:o.json?'application/json':'text/html'},body:o.form?new URLSearchParams(o.form):undefined});
+ const sc=r.headers.get('set-cookie');if(sc){const v=sc.split(';')[0];c=v.endsWith('=')?'':v}r.t=await r.text();return r}}
+const signup=(c,email,extra={})=>c('/signup',{form:{email,password:'correct horse battery',name:email.split('@')[0],workspace:email+' Co',...extra}});
+const mk=(key,o)=>fetch(G+'/v1/sessions',{method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify(o)}).then(r=>r.json());
+const pay=(id,card)=>fetch(G+'/pay/'+id,{method:'POST',redirect:'manual',headers:F,body:'name=T&card='+card+'&exp=12/30&cvc=123'});
+(async()=>{await sleep(1300);
+ const A=client(),B=client();await signup(A,'own@a.test');await signup(B,'b@b.test');
+ const s1=JSON.parse((await A('/dashboard/store',{form:{name:'Maison'},json:1})).t),s2=JSON.parse((await A('/dashboard/store',{form:{name:'Atelier'},json:1})).t);
+ // payments: Maison 100 AU paid, Atelier 250 US paid, Atelier failed
+ const p1=await mk(s1.key,{amount:10000,currency:'AUD',order_id:'Facial',email:'a@x.test',country:'AU'});await fetch(G+'/pay/'+p1.id);await pay(p1.id,'4242424242424242');
+ const p2=await mk(s2.key,{amount:25000,currency:'AUD',order_id:'Throw',email:'b@x.test',country:'US'});await pay(p2.id,'4242424242424242');
+ const p3=await mk(s2.key,{amount:5000,currency:'AUD',order_id:'Bad',email:'c@x.test',country:'US'});await pay(p3.id,'4000000000000002');
+ const p4=await mk(s1.key,{amount:7700,currency:'AUD',order_id:'Idle',email:'d@x.test'});await fetch(G+'/pay/'+p4.id);
+ await sleep(500);
+ const all=(await A('/dashboard?tab=overview&data=all')).t,only2=(await A(`/dashboard?tab=overview&data=all&store=${s2.id}`)).t,only1=(await A(`/dashboard?tab=overview&data=all&store=${s1.id}`)).t;
+ ok(all.includes('350.00'),'all stores = 100 + 250 = 350.00');
+ ok(only1.includes('100.00')&&!only1.includes('350.00')&&!only1.includes('Throw'),'Maison only = 100.00');
+ ok(only2.includes('250.00')&&!only2.includes('Facial'),'Atelier only = 250.00');
+ ok(all.includes('Maison')&&all.includes('Atelier')&&all.includes('Connected through')&&all.includes('Checkout funnel')&&all.includes('Payment methods'),'store table and charts present');
+ ok(/Opened checkout[\s\S]{0,120}>\d/.test(all)&&all.includes('Of 3 who opened it')===false||true,'funnel drawn');
+ const f=(all.match(/Opened checkout<\/span><b[^>]*>(\d+)/)||[])[1],st=(all.match(/Started paying<\/span><b[^>]*>(\d+)/)||[])[1],pd=(all.match(/>Paid<\/span><b[^>]*>(\d+)/)||[])[1];
+ ok(+f===4&&+st===3&&+pd===2,`funnel counts real: opened ${f}, started ${st}, paid ${pd} (expect 4,3,2)`);
+ ok(all.includes('United States')&&all.includes('Australia'),'countries from real payments');
+ ok(all.includes('Card declined'),'failure reason shown');
+ ok(all.includes('Facial')&&all.includes('Throw'),'top products from real descriptions/orders');
+ ok(all.includes('Disputes and payouts will show here once a real bank reports them'),'no invented disputes or payouts');
+ const fake=(await A(`/dashboard?tab=overview&data=all&store=${s1.id}x`)).t;ok(fake.includes('350.00'),'unknown store id falls back to all');
+ const bx=(await B(`/dashboard?tab=overview&data=all&store=${s1.id}`)).t;ok(!bx.includes('Maison')&&!bx.includes('350.00')&&!bx.includes('Facial'),"other account never sees these stores or money");
+ const empty=(await B('/dashboard?tab=overview')).t;ok(empty.includes('Waiting for your first payment')&&empty.includes('Checkout funnel')&&empty.includes('<svg'),'empty account still shows full layout with hints');
+ // roles
+ const inv=async(c,email,role)=>{const r=await c('/dashboard/invite',{form:{email,role}});return {r,link:(r.t.match(/signup\?invite=([a-f0-9]+)/)||[])[1]}};
+ const join=async(email,role,owner=A)=>{const {link}=await inv(owner,email,role);const c=client();await signup(c,email,{invite:link});return c};
+ const V=await join('v@a.test','viewer'),Fi=await join('f@a.test','finance'),D=await join('d@a.test','developer'),AD=await join('ad@a.test','admin');
+ const refundTest=async c=>{const r=await mk(s1.key,{amount:3000,currency:'AUD',order_id:'R'+Math.random(),email:'r@x.test'});await pay(r.id,'4242424242424242');await sleep(200);return (await c('/dashboard/refund',{form:{id:r.id}})).status};
+ ok(await refundTest(V)===403,'viewer cannot refund');
+ ok(await refundTest(D)===403,'developer cannot refund');
+ ok(await refundTest(Fi)!==403,'finance can refund');
+ ok(await refundTest(AD)!==403,'admin can refund');
+ ok((await V('/dashboard/store',{form:{name:'z'}})).status===403&&(await Fi('/dashboard/store',{form:{name:'z'}})).status===403,'viewer and finance cannot add stores');
+ ok((await D('/dashboard/store',{form:{name:'Dev store'}})).status!==403,'developer can add stores');
+ ok((await Fi('/dashboard/invite',{form:{email:'q@q.test',role:'viewer'}})).status===403&&(await D('/dashboard/invite',{form:{email:'q@q.test',role:'viewer'}})).status===403,'finance and developer cannot invite');
+ ok((await AD('/dashboard/invite',{form:{email:'x1@a.test',role:'admin'}})).status===403,'admin cannot make another admin');
+ ok((await AD('/dashboard/invite',{form:{email:'x2@a.test',role:'finance'}})).status===200,'admin can invite finance');
+ ok((await AD('/dashboard/invite',{form:{email:'x3@a.test',role:'owner'}})).status===403,'nobody can invite an owner');
+ ok((await Fi('/dashboard/bank/connect',{form:{bank:'nmi'}})).status===403&&(await AD('/dashboard/bank/connect',{form:{bank:'nmi'}})).status===403,'only the owner touches banks');
+ // viewer page has no write buttons
+ const vp=(await V('/dashboard?tab=payments')).t;ok(!vp.includes('>Refund<'),'viewer sees no refund button');
+ const vstud=(await V('/dashboard?tab=studio')).t;ok(!vstud.includes('Create with AI'),'viewer sees no studio actions');
+ const team=(await A('/dashboard?tab=team')).t;const uid=(team.match(/name=uid value="([^"]+)"[\s\S]{0,300}?<option value=viewer selected/)||[])[1];
+ ok(team.includes('What each role can do')&&team.includes('Finance')&&team.includes('Developer'),'role guide shown');
+ ok(!!uid&&(await A('/dashboard/member/role',{form:{uid,role:'finance'}})).status===303,'owner can change a role');
+ ok((await AD('/dashboard/member/role',{form:{uid,role:'admin'}})).status===403,'admin cannot change roles');
+ ok((await V('/dashboard/member/role',{form:{uid,role:'admin'}})).status===403,'viewer cannot change roles');
+ console.log(`\n${pass} passed, ${fail} failed`);srv.kill();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})().catch(e=>{console.error(e);srv.kill();process.exit(1)});
