@@ -1,5 +1,5 @@
 // OwnPay: accounts, teams, stores, payments, subscriptions. One handler for local and Vercel.
-const crypto=require('crypto'),store=require('./store'),acq=require('./acquirer'),ui=require('./ui'),ui2=require('./ui2'),mail=require('./mail'),brand=require('./brand');
+const crypto=require('crypto'),store=require('./store'),acq=require('./acquirer'),ui=require('./ui'),ui2=require('./ui2'),mail=require('./mail'),emailer=require('./emailer'),brand=require('./brand');
 const escrow=require('./escrow'),hosts=require('./hosts'),oauth=require('./oauth'),ai=require('./ai'),shopify=require('./shopify'),adapters=require('./adapters'),lib=require('./lib');
 // Each account saves its own bank keys (encrypted). This finds the right bank for an account, or null.
 const banksOf=a=>a.banks||(a.bank?[{id:'main',...a.bank,on:true}]:[]);
@@ -39,6 +39,7 @@ if(sc.refresh&&!(sc.exp>Date.now()+3e5)){const k=mer.id;if(!shopCfg.busy)shopCfg
 async function shopifyMark(x){if(!x||!x.shopify||x.shopify.marked)return;const m=await store.get('merchant',x.merchant);if(!m||!m.shopify)throw new Error('not connected');
  const c=await shopCfg(m);await shopify.markPaid(c,x.shopify.gid);x.shopify.marked=Date.now();await store.put('payment',x)}
 async function hook(x,type,extra={}){
+ await Promise.race([emailer.onEvent(store,x,type,E.BASE_URL||'https://velour.money',(ac,em)=>ac+':'+sha(em).slice(0,16)),new Promise(r=>setTimeout(r,8000))]);
  if(type==='payment.paid'&&x.shopify&&!x.practice){try{await shopifyMark(x)}catch{await store.put('outbox',{id:rid('wh_'),kind:'shopify',pay:x.id,acct:x.acct,created:Date.now(),tries:0,next:Date.now()+(+E.SHOPIFY_RETRY_MS||6e4)})}}
  if(!x.webhook_url)return;const m=await store.get('merchant',x.merchant);if(!m)return;
  const body=JSON.stringify({type,id:x.id,order_id:x.order,status:x.status,amount:x.amount,...extra});
@@ -327,9 +328,10 @@ async function handler(q,s){
   if(!me)return send(401,ui.login('',''));
   if(me.none)return send(403,ui.login('You no longer have access to any workspace. Ask an owner for a new invite.',''));
   const{user,acct,role,accounts}=me,can=RL.can(role),canW=!!can.build,isOwner=role==='owner',wantJson=(q.headers.accept||'').includes('application/json');
-  const back=t=>go(`/dashboard?tab=${t}`),deny=()=>send(403,'You do not have permission to do that.');
+  const back=t=>go(`/dashboard?tab=${t}`),cback=(f,t)=>f&&typeof f.back==='string'&&f.back.startsWith(acct.id+':')?go('/dashboard/customer?id='+encodeURIComponent(f.back)):back(t),deny=()=>send(403,'You do not have permission to do that.');
   const view=async(tab,extra={})=>{
    if(tab==='hub'&&!extra.hostProjects){const fr=await store.get('account',acct.id),hp={};await Promise.all(((fr&&fr.hosts)||[]).map(async h=>{try{hp[h.provider]=await hosts.projects(h.provider,lib.dec(h.token))}catch{hp[h.provider]=[]}}));extra={...extra,hostProjects:hp}}
+   if(tab==='emails'&&!extra.mailx){const fr=await store.get('account',acct.id),c=emailer.cfgOf(fr),tpl={};Object.keys(emailer.EVENTS).forEach(k=>tpl[k]=emailer.tplOf(fr||{},k));extra={...extra,mailx:{cfg:{provider:c.provider||'velour',from:c.from,reply:c.reply,domain:c.domain,region:c.region},hasKey:!!(c.key),tpl,msgs:(await store.list('msg',acct.id,40))}}}
    const [payments,subs,merchants,mem,invs,customers,links]=await Promise.all([store.list('payment',acct.id),store.list('sub',acct.id),store.list('merchant',acct.id),store.list('member',acct.id),store.list('invite',acct.id),store.list('customer',acct.id),store.list('link',acct.id)]);
    const fresh=await store.get('account',acct.id),banks=(fresh?banksOf(fresh):[]).map(b=>{const ad=adapters.get(b.name);return {id:b.id,name:b.name,label:b.label||(ad&&ad.label)||b.name,mode:b.mode,since:b.since,on:b.on!==false,w:b.w||0,vault:!!(ad&&ad.vaultCapable)}}),routing=(fresh&&fresh.routing)||[],bankInfo=banks.find(b=>b.on)||null;
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
@@ -352,9 +354,22 @@ async function handler(q,s){
    if(p==='/dashboard/roll'){if(!canW)return deny();const mer=await store.get('merchant',f.id);if(!mer||mer.acct!==acct.id)return send(404,'Not found');
     const key='sk_test_'+crypto.randomBytes(16).toString('hex');Object.assign(mer,{prefix:key.slice(0,14),whsec:'whsec_'+crypto.randomBytes(16).toString('hex'),_idx:sha(key)});await store.put('merchant',mer);
     return send(200,await view('connect',{reveal:{name:mer.name,key,whsec:mer.whsec,rolled:true}}))}
-   if(p==='/dashboard/refund'){if(!can.money)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id)return send(404,'Not found');if(x.status==='paid'){try{await doRefund(x)}catch(e){return send(502,await view('payments',{flash:e.message}))}}return back('payments')}
+   if(p.startsWith('/dashboard/mail/')||p.startsWith('/dashboard/customer/')){if(!can.money)return deny();
+    const fr=await store.get('account',acct.id),cust=async()=>{const c=f.id?await store.get('customer',String(f.id)):null;return c&&c.acct===acct.id?c:null},mailPage=async m=>send(200,await view('emails',{flash:m})),custPage=async(c,m)=>go('/dashboard/customer?id='+encodeURIComponent(c.id)+'&m='+encodeURIComponent(m));
+    if(p==='/dashboard/mail/provider'){const pv=String(f.provider||'velour');if(!emailer.PROVIDERS[pv])return mailPage('Pick an email service.');const old=emailer.cfgOf(fr),c={provider:pv};for(const [n] of emailer.PROVIDERS[pv].fields){const v=emailer.sane(f[pv+'_'+n],200);c[n]=v||((pv===old.provider)?old[n]:'')||''}
+     if(pv!=='velour'&&(!c.key||!emailer.mailOk(c.from||'')))return mailPage('Add your key and a real From email.');if(pv==='velour'&&c.reply&&!emailer.mailOk(c.reply))return mailPage('Your reply email does not look right.');if(pv==='mailjet'&&!c.secret)return mailPage('Add the Mailjet secret key.');if(pv==='mailgun'&&!c.domain)return mailPage('Add your Mailgun domain.');
+     fr.mailcfg=lib.enc(JSON.stringify(c));await store.put('account',fr);return mailPage('Saved. Press "Send me a test email" to check it.')}
+    if(p==='/dashboard/mail/template'){const ev=String(f.ev||'');if(!emailer.EVENTS[ev])return mailPage('Unknown email.');fr.mailtpl={...(fr.mailtpl||{}),[ev]:{on:f.on==='1'||f.on==='on',subject:emailer.sane(f.subject,150)||emailer.EVENTS[ev].subject,body:String(f.body||'').slice(0,4000)||emailer.EVENTS[ev].body}};await store.put('account',fr);return mailPage('Saved.')}
+    if(p==='/dashboard/mail/test'){const r=await emailer.send(store,fr,{to:user.email,subject:'Test email from your Velour store',text:'If you can read this, your email setup works.\n\n'+(fr.name||'Your store'),event:'test',storeName:fr.name});return mailPage(r.ok?'Sent to '+user.email+'. Check your inbox.':r.error)}
+    if(p==='/dashboard/mail/send'){const c=await cust();if(!c)return send(404,'Not found');const body=String(f.body||'').slice(0,4000),sub=emailer.sane(f.subject,150);if(!sub||!body)return custPage(c,'Add a subject and a message.');const r=await emailer.send(store,fr,{to:c.email,subject:sub,text:body,customer:c.id,event:'manual',storeName:fr.name});return custPage(c,r.ok?'Email sent.':r.error)}
+    if(p==='/dashboard/customer/note'){const c=await cust();if(!c)return send(404,'Not found');const t=emailer.sane(f.text,500);if(t){c.notes=[...(c.notes||[]),{at:Date.now(),by:user.name||user.email,text:t}].slice(-100);await store.put('customer',c)}return custPage(c,'Note saved.')}
+    if(p==='/dashboard/customer/charge'){const c=await cust();if(!c)return send(404,'Not found');const cur=String(f.currency||'').toUpperCase(),what=emailer.sane(f.what,120),amt=parseFloat(String(f.amount||'').replace(',','.'));const mer=(await store.list('merchant',acct.id))[0];if(!mer)return custPage(c,'Add a store first.');if(!lib.CURRENCIES.includes(cur)||!(amt>0))return custPage(c,'Check the amount and currency.');
+     const r=await makeSession(mer,{amount:lib.toMinor(String(amt),cur),currency:cur,email:c.email,description:what,order_id:what},BASE,{noTax:true,extra:{name:c.name||undefined}});if(r.code!==200)return custPage(c,r.body.error||'Could not make the link.');
+     const m=await emailer.send(store,fr,{to:c.email,subject:emailer.fill(emailer.tplOf(fr,'payment.request').subject,{store:fr.name}),text:emailer.fill(emailer.tplOf(fr,'payment.request').body,{name:c.name||c.email.split('@')[0],amount:cur+' '+amt.toFixed(2),store:fr.name,link:r.body.url}),customer:c.id,event:'payment.request',storeName:fr.name});return custPage(c,m.ok?'Pay link emailed: '+r.body.url:'Link made but the email failed: '+r.body.url+' ('+m.error+')')}
+   }
+   if(p==='/dashboard/refund'){if(!can.money)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id)return send(404,'Not found');if(x.status==='paid'){try{await doRefund(x)}catch(e){return send(502,await view('payments',{flash:e.message}))}}return cback(f,'payments')}
    if(p==='/dashboard/payment/paid'){if(!can.money)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id||x.bank!=='manual'&&x.bank!=='hosted')return send(404,'Not found');if(x.status==='pending'){x.status='paid';x.ref='manual';await store.put('payment',x);await recordCustomer(x);await hook(x,'payment.paid',{tax:x.tax,subtotal:x.subtotal,currency:x.currency})}return back('payments')}
-   if(p==='/dashboard/cancel'){if(!can.money)return deny();const sb=await store.get('sub',f.id);if(!sb||sb.acct!==acct.id)return send(404,'Not found');await doCancel(sb,'merchant');return back('subscriptions')}
+   if(p==='/dashboard/cancel'){if(!can.money)return deny();const sb=await store.get('sub',f.id);if(!sb||sb.acct!==acct.id)return send(404,'Not found');await doCancel(sb,'merchant');return cback(f,'subscriptions')}
    if(p==='/dashboard/invite'){if(!can.team)return deny();const email=String(f.email||'').trim().toLowerCase();if(!emailOk(email))return send(400,await view('team',{flash:'Enter a valid email address.'}));
     const rl=can.grant.includes(f.role)?f.role:'',tok=crypto.randomBytes(20).toString('hex');if(!rl)return deny();await store.put('invite',{id:tok,acct:acct.id,email,role:rl,exp:Date.now()+6048e5,created:Date.now()});
     const em=await mail.send({to:email,subject:`You are invited to ${acct.name} on Velour`,text:`${user.name||user.email} invited you to ${acct.name} on Velour as ${rl}. Join here (valid 7 days): ${BASE}/signup?invite=${tok}`,html:mail.wrap('You are invited',`<p>${mail.esc(user.name||user.email)} invited you to <b>${mail.esc(acct.name)}</b> as ${rl}.</p><p>The link works for 7 days.</p>`,{url:BASE+'/signup?invite='+tok,label:'Join the team'})});
@@ -440,14 +455,14 @@ async function handler(q,s){
     if(p==='/dashboard/routing/delete'){a.routing=(a.routing||[]).filter(r=>r.id!==f.id);await store.put('account',a);return back('bank')}}
    return send(404,'Not found')}
   if(p==='/dashboard/customer'){const id=u.searchParams.get('id')||'';if(!id.startsWith(acct.id+':'))return send(404,'Not found');const c=await store.get('customer',id);if(!c||c.acct!==acct.id)return send(404,'Not found');
-   const ps=(await store.list('payment',acct.id)).filter(x=>x.email===c.email);return send(200,await view('customers',{customer:{c,payments:ps}}))}
+   const ps=(await store.list('payment',acct.id)).filter(x=>x.email===c.email),ss=(await store.list('sub',acct.id)).filter(x=>x.email===c.email),ms=(await store.list('msg',acct.id,200)).filter(x=>x.cid===c.id),fr=await store.get('account',acct.id);return send(200,await view('customers',{flash:String(u.searchParams.get('m')||'').slice(0,300),customer:{c,payments:ps,subs:ss,msgs:ms,hasMail:emailer.cfgOf(fr).provider!=='velour'}}))}
   if(p==='/dashboard/export'){const t=u.searchParams.get('type'),iso=x=>new Date(x).toISOString();let rows;
    if(t==='payments')rows=[['id','date','order','email','currency','subtotal','tax','total','status']].concat((await store.list('payment',acct.id)).map(x=>[x.id,iso(x.created),x.order,x.email,x.currency,lib.fromMinor(x.subtotal==null?x.amount:x.subtotal,x.currency),lib.fromMinor(x.tax||0,x.currency),lib.fromMinor(x.amount,x.currency),x.status]));
    else if(t==='customers')rows=[['email','name','country','orders','spent']].concat((await store.list('customer',acct.id)).map(c=>[c.email,c.name,c.country,c.orders,Object.entries(c.spent).map(([k,v])=>k+' '+lib.fromMinor(v,k)).join('; ')]));
    else if(t==='subscriptions')rows=[['id','order','currency','amount','interval','status','next']].concat((await store.list('sub',acct.id)).map(x=>[x.id,x.order,x.currency,lib.fromMinor(x.amount,x.currency),x.interval,x.status,x.next?iso(x.next):'']));
    else return send(404,'Not found');
    s.writeHead(200,{'content-type':'text/csv; charset=utf-8','content-disposition':`attachment; filename="velour-${t}.csv"`,'cache-control':'no-store'});return s.end(lib.csv(rows))}
-  const tab=['overview','hub','studio','payments','customers','subscriptions','links','connect','bank','team','guide','account'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
+  const tab=['overview','hub','studio','payments','customers','subscriptions','links','connect','bank','team','guide','account','emails'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
   if(tab==='overview'&&can.build&&!(acct.setup&&acct.setup.seen)&&!(await store.list('merchant',acct.id)).length){const a=await store.get('account',acct.id);a.setup={...(a.setup||{}),seen:true};await store.put('account',a);return go('/dashboard?tab=connect')}
   return send(200,await view(tab,{range:+u.searchParams.get('range')||30,data:u.searchParams.get('data')||'',store:u.searchParams.get('store')||''}))}
  send(404,ui.home())
