@@ -75,6 +75,11 @@ http.createServer(handler).listen(3559,async()=>{try{
   const rf2=await P('/dashboard/refund',{id:'nope'});ok(rf2.status!==403,'money action allowed after confirm');
   const ch=await fetch(G+'/csp-report',{method:'POST',body:'{}'});ok(ch.status===204,'csp report endpoint');
   const hh=await fetch(G+'/login');ok((hh.headers.get('content-security-policy-report-only')||'').includes('secure.nmi.com'),'pay-page lock in watch mode');}
+ // concierge
+ {const CON=require('./concierge');ok(CON.isVip({spent:{AUD:150000}},{}),'VIP at 1000 or more');ok(!CON.isVip({spent:{AUD:5000}},{}),'not VIP below');
+  const od=await Gt('/dashboard?tab=overview');ok(od.t.includes('Today')&&od.t.includes('Hide amounts'),'Today panel and hide-amounts on Home');
+  const L=CON.letter({acct:{name:'X'},payments:[],customers:[],audit:[],subs:[]});ok(L.text.includes('All calm'),'weekly letter builds');
+  const rc=await fetch(G+'/receipt/pay_nope');ok(rc.status===404,'receipt hidden for unknown payment');}
  // payouts
  await P('/dashboard/payouts/save',{name:'Ads',pct:'20',kind:'ads',share:'team'});await P('/dashboard/payouts/save',{name:'Tax',pct:'15',kind:'tax',share:'me'});r=await P('/dashboard/payouts/save',{name:'Too much',pct:'80',kind:'other'});
  d=await Gt('/dashboard?tab=payouts');ok(d.t.includes('Split your earnings')&&d.t.includes('>Ads<')&&d.t.includes('>Tax<')&&!d.t.includes('Too much</'),'payout buckets saved, over 100% refused');

@@ -1,5 +1,5 @@
 // OwnPay: accounts, teams, stores, payments, subscriptions. One handler for local and Vercel.
-const crypto=require('crypto'),store=require('./store'),acq=require('./acquirer'),ui=require('./ui'),ui2=require('./ui2'),mail=require('./mail'),emailer=require('./emailer'),SEC=require('./security'),brand=require('./brand');
+const crypto=require('crypto'),store=require('./store'),acq=require('./acquirer'),ui=require('./ui'),ui2=require('./ui2'),mail=require('./mail'),emailer=require('./emailer'),SEC=require('./security'),CON=require('./concierge'),brand=require('./brand');
 const escrow=require('./escrow'),hosts=require('./hosts'),oauth=require('./oauth'),ai=require('./ai'),shopify=require('./shopify'),adapters=require('./adapters'),lib=require('./lib');
 // Each account saves its own bank keys (encrypted). This finds the right bank for an account, or null.
 const banksOf=a=>a.banks||(a.bank?[{id:'main',...a.bank,on:true}]:[]);
@@ -42,6 +42,7 @@ let TS=0;
 async function alertOwners(acctId,subject,text){try{for(const m of await store.list('member',null,500))if(m.acct===acctId&&m.role==='owner'){const u=await store.get('user',m.uid);if(u)mail.send({to:u.email,subject:'Velour alert: '+subject,text:text+'\n\nTime: '+new Date().toISOString()+'\nIf this was not you, change your password and turn on two-step login.'}).catch(()=>{})}}catch{}}
 async function hook(x,type,extra={}){
  if(type==='payment.paid'&&!x.practice&&x.amount>=((x.risk_review_over)||50000))alertOwners(x.acct,'large payment',`A payment of ${(x.amount/100).toFixed(2)} ${x.currency} was paid (${x.id}).`);
+ if((type==='payment.paid'||type==='payment.failed')&&!x.practice&&x.email){try{const c=await store.get('customer',x.acct+':'+sha(x.email).slice(0,16)),ac=await store.get('account',x.acct);if(CON.isVip(c,ac))alertOwners(x.acct,'VIP '+(type==='payment.paid'?'paid':'payment failed'),`VIP client ${c.name||c.email} (${x.email}): ${(x.amount/100).toFixed(2)} ${x.currency}. Open: https://velour.money/dashboard/customer?id=${encodeURIComponent(c.id)}`)}catch{}}
  if(type==='payment.refunded')alertOwners(x.acct,'refund',`Payment ${x.id} (${(x.amount/100).toFixed(2)} ${x.currency}) was refunded.`);
  await Promise.race([emailer.onEvent(store,x,type,E.BASE_URL||'https://velour.money',(ac,em)=>ac+':'+sha(em).slice(0,16)),new Promise(r=>setTimeout(r,8000))]);
  if(type==='payment.paid'&&x.shopify&&!x.practice){try{await shopifyMark(x)}catch{await store.put('outbox',{id:rid('wh_'),kind:'shopify',pay:x.id,acct:x.acct,created:Date.now(),tries:0,next:Date.now()+(+E.SHOPIFY_RETRY_MS||6e4)})}}
@@ -93,6 +94,10 @@ async function handler(q,s){
  const bearer=()=>(q.headers.authorization||'').replace('Bearer ','');
  const merchantByKey=async()=>{const k=bearer();return k?await store.byIdx('merchant',sha(k)):null};
 
+ // ----- receipt and invoice request -----
+ let mm=p.match(/^\/receipt\/(\w+)$/);if(mm){const x=await store.get('payment',mm[1]);if(!x||x.status==='pending'||x.practice)return send(404,'Not found');const mer=await store.get('merchant',x.merchant);return send(200,CON.receipt(ui.head,mer||{name:'Receipt'},x))}
+ mm=p.match(/^\/pay\/(\w+)\/invoice$/);if(mm){const x=await store.get('payment',mm[1]);if(!x||x.status==='paid')return send(404,'Not found');const mer=await store.get('merchant',x.merchant);if(M==='GET')return send(200,CON.invoicePage(ui.head,mer,x,'',''));
+  const f=parse(await readBody(q)),em=String(f.email||'').trim().toLowerCase();if(await limited('inv:'+clientIp(q)))return send(429,'Too many tries.');await strike('inv:'+clientIp(q));if(!emailOk(em))return send(400,CON.invoicePage(ui.head,mer,x,'','Type a real email.'));x.email=x.email||em;x.note=String(f.note||'').slice(0,300);x.invoice_requested=Date.now();await store.put('payment',x);alertOwners(x.acct,'invoice asked',`${em} asked for an invoice or bank transfer for ${(x.amount/100).toFixed(2)} ${x.currency} (${x.id}).${x.note?' Note: '+x.note:''}`);return send(200,CON.invoicePage(ui.head,mer,x,'Sent. The store will contact you.',''))}
  // ----- public: checkout page -----
  let m=p.match(/^\/pay\/(\w+)$/);
  if(m){const x=await store.get('payment',m[1]);if(!x)return send(404,'Not found');const mer=await store.get('merchant',x.merchant);
@@ -252,7 +257,8 @@ async function handler(q,s){
 
  // ----- timers: Vercel Cron calls this daily; locally a timer does it -----
  if(p==='/csp-report'&&M==='POST'){const r=(await readBody(q)).slice(0,600);console.log('CSP-REPORT '+r);return send(204,'')}
- if(p==='/api/cron'){if(!E.CRON_SECRET||bearer()!==E.CRON_SECRET)return send(401,'no');let sw=0;for(const ac of await store.list('account',null,500))sw+=await emailer.sweep(store,BASE,(x,y)=>x+':'+sha(y).slice(0,16),ac);return json(200,{billed:await billDue(),retried:await retryOutbox(),emails:sw})}
+ if(p==='/api/cron'){if(!E.CRON_SECRET||bearer()!==E.CRON_SECRET)return send(401,'no');if(new Date().getUTCDay()===1)for(const ac of await store.list('account',null,500)){if((ac.letter_at||0)>Date.now()-5*864e5)continue;ac.letter_at=Date.now();await store.put('account',ac);const L=CON.letter({acct:ac,payments:await store.list('payment',ac.id,2000),customers:await store.list('customer',ac.id,2000),audit:await store.list('audit',ac.id,200),subs:await store.list('sub',ac.id,500)});alertOwners(ac.id,'weekly',L.text).catch(()=>{})}
+ let sw=0;for(const ac of await store.list('account',null,500))sw+=await emailer.sweep(store,BASE,(x,y)=>x+':'+sha(y).slice(0,16),ac);return json(200,{billed:await billDue(),retried:await retryOutbox(),emails:sw})}
  if(p==='/v1/admin/bill'&&E.ADMIN_KEY&&u.searchParams.get('admin')===E.ADMIN_KEY&&E.ALLOW_TIME_TRAVEL==='1'){return json(200,{billed:await billDue(Date.now()+(+u.searchParams.get('advance_ms')||0)),retried:await retryOutbox(Date.now()+1e9)})}
  if(p==='/health')return json(200,{ok:true,db:store.kind});
 
