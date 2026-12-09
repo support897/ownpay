@@ -16,7 +16,7 @@ const signup=(c,email,pw='correct horse battery',extra={})=>c('/signup',{form:{e
  ok((await signup(A,'alice@a.test','short')).status===400,'short password refused');
  const ra=await signup(A,'alice@a.test');ok(ra.status===303&&/HttpOnly/.test(ra.cookieFlags)&&/SameSite=Lax/.test(ra.cookieFlags),'sign up works, cookie is HttpOnly + SameSite');
  ok((await signup(client(),'alice@a.test')).status===400,'same email cannot sign up twice');
- ok((await A('/dashboard')).status===200,'signed-in owner sees dashboard');
+ ok((await A('/dashboard?tab=payments')).status===200,'signed-in owner sees dashboard');
  ok((await anon('/dashboard')).status===401,'dashboard locked without sign-in');
  const L=client();ok((await L('/login',{form:{email:'alice@a.test',password:'wrong password!!'}})).status===401,'wrong password refused');
  ok((await L('/login',{form:{email:'alice@a.test',password:'correct horse battery'}})).status===303,'right password signs in');

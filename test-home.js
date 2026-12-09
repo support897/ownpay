@@ -57,4 +57,14 @@ const pay=(id,card)=>fetch(G+'/pay/'+id,{method:'POST',redirect:'manual',headers
  ok(!!uid&&(await A('/dashboard/member/role',{form:{uid,role:'finance'}})).status===303,'owner can change a role');
  ok((await AD('/dashboard/member/role',{form:{uid,role:'admin'}})).status===403,'admin cannot change roles');
  ok((await V('/dashboard/member/role',{form:{uid,role:'admin'}})).status===403,'viewer cannot change roles');
+ // setup guide
+ const N=client();await signup(N,'new@n.test');const first=await N('/dashboard');ok(first.status===303&&/tab=connect/.test(first.headers.get('location')||''),'new account is sent straight to step 1');
+ let c1=(await N('/dashboard?tab=connect')).t;ok(c1.includes('STEP 1 OF')&&c1.includes('Add your store')&&c1.includes('Do it right here'),'guide card waits on the step page');
+ let h1=(await N('/dashboard?tab=overview')).t;ok(h1.includes('Finish setting up')&&h1.includes('Take me there'),'home shows remaining steps');
+ await N('/dashboard/store',{form:{name:'Shop'}});let h2=(await N('/dashboard?tab=team')).t;ok(!h2.includes('STEP 1 OF')&&h2.includes('Connect your bank'),'step 1 disappears once done, next one shows');
+ const sk=await N('/dashboard/setup',{form:{do:'skip',step:'bank'}});console.log('skip status',sk.status);ok(!(await N('/dashboard?tab=team')).t.includes('STEP 2 OF'),'skipped step is gone');
+ await N('/dashboard/setup',{form:{do:'hide'}});ok(!(await N('/dashboard?tab=overview')).t.includes('Finish setting up'),'guide can be hidden');
+ const ac=(await N('/dashboard?tab=account')).t;ok(ac.includes('Show setup guide again'),'guide is findable in settings');
+ await N('/dashboard/setup',{form:{do:'reset'}});ok((await N('/dashboard?tab=overview')).t.includes('Finish setting up'),'guide comes back from settings');
+ ok(!(await V('/dashboard?tab=overview')).t.includes('Take me there'),'viewer gets no setup steps');
  console.log(`\n${pass} passed, ${fail} failed`);srv.kill();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})().catch(e=>{console.error(e);srv.kill();process.exit(1)});

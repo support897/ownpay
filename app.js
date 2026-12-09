@@ -295,7 +295,7 @@ async function handler(q,s){
    const fresh=await store.get('account',acct.id),banks=(fresh?banksOf(fresh):[]).map(b=>{const ad=adapters.get(b.name);return {id:b.id,name:b.name,label:b.label||(ad&&ad.label)||b.name,mode:b.mode,since:b.since,on:b.on!==false,w:b.w||0,vault:!!(ad&&ad.vaultCapable)}}),routing=(fresh&&fresh.routing)||[],bankInfo=banks.find(b=>b.on)||null;
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
    const members=[];for(const mm of mem){const uu=await store.get('user',mm.uid);if(uu)members.push({uid:uu.id,name:uu.name,email:uu.email,role:mm.role,me:uu.id===user.id})}
-   return ui.dash({tab,user,acct,role,can,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,ai:((fresh&&fresh.ai)||[]).map(c=>({id:c.id,provider:c.provider,label:c.label,model:c.model})),...extra})};
+   return ui.dash({tab,user,acct,role,can,canW,isOwner,accounts,payments,subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,setup:(fresh&&fresh.setup)||null,ai:((fresh&&fresh.ai)||[]).map(c=>({id:c.id,provider:c.provider,label:c.label,model:c.model})),...extra})};
   if(M==='POST'&&p.startsWith('/dashboard/account/')){const f=parse(await readBody(q)),flash=async m=>send(200,await view_('account',{flash:m})),view_=(t,e)=>view(t,e);
    if(p==='/dashboard/account/name'){const n=String(f.name||'').trim().slice(0,60);if(!n)return await flash('Type your name.');await store.put('user',{...user,name:n,_idx:user.email});return await flash('Saved.')}
    if(p==='/dashboard/account/password'){if(!pwOk(String(f.current||''),user.pass))return await flash('Your current password is not right.');const pw=String(f.password||'');if(pw.length<10)return await flash('Use at least 10 characters.');
@@ -359,6 +359,7 @@ async function handler(q,s){
     const shop=shopify.cleanShop(/\./.test(String(f.shop||''))?f.shop:String(f.shop||'').trim()+'.myshopify.com');if(!E.SHOPIFY_CLIENT_ID)return send(400,await view('connect',{flash:'One-click connect is not switched on yet. Use the Client ID option below.'}));
     if(!shopify.shopOk(shop))return send(400,await view('connect',{flash:'Type your store name, like yourstore'}));
     const sid=rid('ss_');await store.put('shopstate',{id:sid,acct:acct.id,merchant:mer.id,shop,exp:Date.now()+6e5});return go(shopify.authUrl(shop,E.SHOPIFY_CLIENT_ID,`${BASE}/shopify/callback`,sid))}
+   if(p==='/dashboard/setup'){const a=await store.get('account',acct.id);a.setup=a.setup||{};const d=String(f.do||'');if(d==='skip'&&/^\w+$/.test(String(f.step||''))){a.setup.skipped=[...new Set([...(a.setup.skipped||[]),f.step])]}else if(d==='hide')a.setup.hidden=true;else if(d==='reset')a.setup={seen:true};else return send(400,'Not allowed');await store.put('account',a);return back(d==='reset'?'overview':(f.ret||'overview'))}
    if(p==='/dashboard/ai/connect'){if(!canW)return deny();const pv=String(f.provider||''),key=String(f.key||'').trim();if(!ai.PROVIDERS[pv]||key.length<8)return send(400,await view('studio',{flash:'Paste the key from your AI account.'}));
     let r;try{r=await ai.check(pv,key)}catch(e){return send(400,await view('studio',{flash:e.message}))}
     const a=await store.get('account',acct.id);a.ai=(a.ai||[]).filter(c=>c.provider!==pv);a.ai.push({id:rid('ai_'),provider:pv,label:ai.PROVIDERS[pv].label,model:r.model,key:lib.enc(key),since:Date.now()});await store.put('account',a);
@@ -396,6 +397,7 @@ async function handler(q,s){
    else return send(404,'Not found');
    s.writeHead(200,{'content-type':'text/csv; charset=utf-8','content-disposition':`attachment; filename="velour-${t}.csv"`,'cache-control':'no-store'});return s.end(lib.csv(rows))}
   const tab=['overview','studio','payments','customers','subscriptions','links','connect','bank','team','guide','account'].includes(u.searchParams.get('tab'))?u.searchParams.get('tab'):'overview';
+  if(tab==='overview'&&can.build&&!(acct.setup&&acct.setup.seen)&&!(await store.list('merchant',acct.id)).length){const a=await store.get('account',acct.id);a.setup={...(a.setup||{}),seen:true};await store.put('account',a);return go('/dashboard?tab=connect')}
   return send(200,await view(tab,{range:+u.searchParams.get('range')||30,data:u.searchParams.get('data')||'',store:u.searchParams.get('store')||''}))}
  send(404,ui.home())
  }catch(e){console.error(e);if(!s.headersSent)s.writeHead(500,{'content-type':'application/json'});s.end(JSON.stringify({error:'Something went wrong'}))}
