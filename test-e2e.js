@@ -40,7 +40,7 @@ http.createServer(handler).listen(3559,async()=>{try{
  const cr=await fetch(G+'/api/cron',{headers:{authorization:'Bearer cs'}});ok(cr.status===200,'cron endpoint works');
  const bad=await fetch(G+'/api/cron');ok(bad.status===401,'cron locked without secret');
  d=await Gt('/dashboard?tab=hub');ok(!/Stripe/.test(d.t)&&d.t.includes('Name for this merchant account'),'no Stripe tile; MID name field present');
- const e0=await Gt('/dashboard?tab=overview');ok(/Example shape|Your real numbers|No payments/i.test(e0.t),'overview charts show with no data');
+ const e0=await Gt('/dashboard?tab=overview');ok(/Example only|Real numbers appear/i.test(e0.t),'overview charts show with no data');
  // payouts
  await P('/dashboard/payouts/save',{name:'Ads',pct:'20',kind:'ads',share:'team'});await P('/dashboard/payouts/save',{name:'Tax',pct:'15',kind:'tax',share:'me'});r=await P('/dashboard/payouts/save',{name:'Too much',pct:'80',kind:'other'});
  d=await Gt('/dashboard?tab=payouts');ok(d.t.includes('Split your earnings')&&d.t.includes('>Ads<')&&d.t.includes('>Tax<')&&!d.t.includes('Too much</'),'payout buckets saved, over 100% refused');
