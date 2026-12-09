@@ -115,7 +115,10 @@ img,svg,video{max-width:100%}.app{padding-left:max(16px,env(safe-area-inset-left
 @media(min-width:2800px){.app{max-width:1900px}body{font-size:19px}}
 @media(max-width:380px){.app{padding:16px 12px 120px}.gcard{padding:16px 14px;border-radius:18px}.gmain{gap:12px}.gico{width:44px;height:44px;border-radius:13px}.gact{width:100%}.gact>*{flex:1}.gact .btn,.gact button{width:100%!important}.tile2{padding:16px}.stats{grid-template-columns:1fr 1fr!important}.stat b{font-size:22px!important}.card2{padding:16px!important}}
 @media(pointer:coarse){button,.btn,.mini,select,input,summary,.pills a{min-height:44px}.tabs a{min-height:48px}}
-@media(max-height:480px) and (orientation:landscape) and (max-width:900px){.tabs{position:static;margin-bottom:16px;border:0;border-bottom:1px solid var(--line);padding:0}.tabs a{flex-direction:row;font-size:13px;padding:10px 12px}.app{padding-bottom:40px}}
+/* menu ALWAYS lives at the bottom, on every screen */
+.tabs{position:fixed!important;left:0;right:0;bottom:0;top:auto!important;z-index:30;margin:0!important;background:#fbfcfbf4;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line);border-bottom:0!important;padding:6px 8px calc(8px + env(safe-area-inset-bottom));justify-content:center;gap:4px}
+.tabs a{border:0!important;margin:0!important;border-radius:11px;flex-direction:column;gap:3px;padding:8px 14px;font-size:12px;justify-content:center}.tabs a.on{background:var(--mist);color:var(--ink)}.tabs a svg{width:22px;height:22px}
+.app{padding-bottom:120px!important}@media(max-width:720px){.tabs{justify-content:stretch}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .prof>div,.prof h2,.prof p{min-width:0;overflow-wrap:anywhere}.prof{flex-wrap:wrap}
 @media print{.tabs,.gcard,.top{display:none}body{background:#fff}}
