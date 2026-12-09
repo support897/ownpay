@@ -56,6 +56,16 @@ http.createServer(handler).listen(3559,async()=>{try{
   for(let i=0;i<2;i++){sb.next=Date.now()-1000;await store.put('sub',sb);await billDue();sb=await store.get('sub','sub_r1')}ok(sb.status==='canceled','canceled after 3 failed renewals');
   AD.get=og;const fa5=await store.get('account',acct.id);delete fa5.banks;await store.put('account',fa5)}
  {let a1=await Gt('/dashboard?tab=payments&store='+mer.id),a2=await Gt('/dashboard?tab=payments&store=m_other');ok(a1.t.includes('1001')&&!a2.t.includes('1001'),'store filter works on Payments');let c2=await Gt('/dashboard?tab=customers&store=m_other');ok(c2.s===200,'store filter works on Customers')}
+ // security: 2FA
+ {const SEC=require('./security');let r1=await P('/dashboard/security/2fa/start',{});let d1=await r1.text();const sec=(d1.match(/<code[^>]*>([A-Z2-7]{32})</)||[])[1];ok(!!sec,'2FA setup shows key');
+  r1=await P('/dashboard/security/2fa/on',{code:'000000'});ok((await r1.text()).includes('not right'),'wrong 2FA code refused');
+  r1=await P('/dashboard/security/2fa/on',{code:SEC.hotp(sec,Math.floor(Date.now()/3e4))});d1=await r1.text();const rc=[...d1.matchAll(/<code>([0-9A-F]{5}-[0-9A-F]{5})</g)].map(m=>m[1]);ok(rc.length===8,'2FA on, 8 recovery codes shown');
+  const lg=await fetch(G+'/login',{method:'POST',redirect:'manual',headers:F,body:new URLSearchParams({email:'owner@x.test',password:'correct horse battery'})});const mc=(lg.headers.get('set-cookie')||'').split(';')[0];ok(lg.headers.get('location')==='/login/2fa'&&!/op_s=/.test(lg.headers.get('set-cookie')||''),'password alone no longer gives a session');
+  let t2=await fetch(G+'/login/2fa',{method:'POST',redirect:'manual',headers:{...F,cookie:mc},body:new URLSearchParams({code:'123456'})});ok(t2.status===401,'wrong code at login refused');
+  t2=await fetch(G+'/login/2fa',{method:'POST',redirect:'manual',headers:{...F,cookie:mc},body:new URLSearchParams({code:rc[0]})});ok(t2.status===303&&/op_s=/.test(t2.headers.get('set-cookie')||''),'recovery code logs in');
+  const mc2=(await (await fetch(G+'/login',{method:'POST',redirect:'manual',headers:F,body:new URLSearchParams({email:'owner@x.test',password:'correct horse battery'})})).headers.get('set-cookie')||'').split(';')[0];t2=await fetch(G+'/login/2fa',{method:'POST',redirect:'manual',headers:{...F,cookie:mc2},body:new URLSearchParams({code:rc[0]})});ok(t2.status===401,'recovery code works only once');
+  const sd=await Gt('/dashboard?tab=security');ok(sd.t.includes('Activity log')&&sd.t.includes('Signed in'),'security page: devices and activity log');
+  const off=await P('/dashboard/security/2fa/off',{password:'correct horse battery',code:rc[1]});ok((await off.text()).includes('is off'),'2FA can be turned off with password and code')}
  // payouts
  await P('/dashboard/payouts/save',{name:'Ads',pct:'20',kind:'ads',share:'team'});await P('/dashboard/payouts/save',{name:'Tax',pct:'15',kind:'tax',share:'me'});r=await P('/dashboard/payouts/save',{name:'Too much',pct:'80',kind:'other'});
  d=await Gt('/dashboard?tab=payouts');ok(d.t.includes('Split your earnings')&&d.t.includes('>Ads<')&&d.t.includes('>Tax<')&&!d.t.includes('Too much</'),'payout buckets saved, over 100% refused');
