@@ -41,6 +41,20 @@ http.createServer(handler).listen(3559,async()=>{try{
  const bad=await fetch(G+'/api/cron');ok(bad.status===401,'cron locked without secret');
  d=await Gt('/dashboard?tab=hub');ok(!/Stripe/.test(d.t)&&d.t.includes('Name for this merchant account'),'no Stripe tile; MID name field present');
  const e0=await Gt('/dashboard?tab=overview');ok(/Example only|Real numbers appear/i.test(e0.t),'overview charts show with no data');
+ // 20 MIDs cascade: first 19 fail, 20th works
+ {const AD=require('./adapters'),lib=require('./lib'),og=AD.get;AD.get=n=>n==='stub'?{name:'stub',label:'Stub',async checkout(cfg){if(cfg.key!=='k20')throw new Error('down '+cfg.key);return {id:'s1',url:'https://gw.test/pay'}}}:og(n);
+  const fa2=await store.get('account',acct.id);fa2.banks=Array.from({length:20},(_,i)=>({id:'b'+(i+1),name:'stub',label:'MID '+(i+1),on:true,w:0,mode:'live',cfg:lib.enc(JSON.stringify({key:'k'+(i+1)}))}));await store.put('account',fa2);
+  await P('/dashboard/link',{merchant:mer.id,name:'Cascade',amount:'10',currency:'USD'});const cl=(await store.list('link',acct.id)).find(l=>l.name==='Cascade');const rr=await fetch(G+'/l/'+cl.id,{method:'POST',redirect:'manual',headers:F,body:new URLSearchParams({email:'z@z.test',name:'Z'})});
+  const cp=(await store.list('payment',acct.id)).find(x=>x.email==='z@z.test');ok(cp&&cp.bank_id==='b20'&&(cp.attempts||[]).length===20&&cp.chain.length===20,'20 MIDs: 19 down, 20th takes the payment');
+  const dn=await store.get('payment',cp.id);dn.ci=0;dn.bank_id='b1';await store.put('payment',dn);AD.get=og;const fa3=await store.get('account',acct.id);delete fa3.banks;await store.put('account',fa3)}
+ // subscriptions renew from a saved card, retry on failure, cancel after 3 fails
+ {const AD=require('./adapters'),lib=require('./lib'),og=AD.get,{billDue}=require('./app');let ok1=true;AD.get=n=>n==='vstub'?{name:'vstub',label:'V',vaultCapable:true,async chargeVault(){return ok1?{ok:true,ref:'r1'}:{ok:false}}}:og(n);
+  const fa4=await store.get('account',acct.id);fa4.banks=[{id:'v1',name:'vstub',label:'V',on:true,w:0,cfg:lib.enc(JSON.stringify({key:'k'}))}];await store.put('account',fa4);
+  await store.put('sub',{id:'sub_r1',acct:acct.id,merchant:mer.id,email:'sam@buyer.test',amount:2000,currency:'USD',interval:'month',status:'active',next:Date.now()-1000,vault:{bank:'v1',id:'vault1'},last4:'4242',invoices:[],tries:0,created:Date.now()});
+  await billDue();let sb=await store.get('sub','sub_r1');ok(sb.status==='active'&&sb.invoices.length===1&&sb.invoices[0].status==='paid'&&sb.next>Date.now()+20*864e5,'subscription renews from saved card, next date moves a month');
+  ok1=false;sb.next=Date.now()-1000;await store.put('sub',sb);await billDue();sb=await store.get('sub','sub_r1');ok(sb.status==='past_due'&&sb.tries===1,'failed renewal goes past due');
+  for(let i=0;i<2;i++){sb.next=Date.now()-1000;await store.put('sub',sb);await billDue();sb=await store.get('sub','sub_r1')}ok(sb.status==='canceled','canceled after 3 failed renewals');
+  AD.get=og;const fa5=await store.get('account',acct.id);delete fa5.banks;await store.put('account',fa5)}
  // payouts
  await P('/dashboard/payouts/save',{name:'Ads',pct:'20',kind:'ads',share:'team'});await P('/dashboard/payouts/save',{name:'Tax',pct:'15',kind:'tax',share:'me'});r=await P('/dashboard/payouts/save',{name:'Too much',pct:'80',kind:'other'});
  d=await Gt('/dashboard?tab=payouts');ok(d.t.includes('Split your earnings')&&d.t.includes('>Ads<')&&d.t.includes('>Tax<')&&!d.t.includes('Too much</'),'payout buckets saved, over 100% refused');
