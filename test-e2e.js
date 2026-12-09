@@ -66,6 +66,15 @@ http.createServer(handler).listen(3559,async()=>{try{
   const mc2=(await (await fetch(G+'/login',{method:'POST',redirect:'manual',headers:F,body:new URLSearchParams({email:'owner@x.test',password:'correct horse battery'})})).headers.get('set-cookie')||'').split(';')[0];t2=await fetch(G+'/login/2fa',{method:'POST',redirect:'manual',headers:{...F,cookie:mc2},body:new URLSearchParams({code:rc[0]})});ok(t2.status===401,'recovery code works only once');
   const sd=await Gt('/dashboard?tab=security');ok(sd.t.includes('Activity log')&&sd.t.includes('Signed in'),'security page: devices and activity log');
   const off=await P('/dashboard/security/2fa/off',{password:'correct horse battery',code:rc[1]});ok((await off.text()).includes('is off'),'2FA can be turned off with password and code')}
+ // payment security
+ {const SEC=require('./security');let r1=await P('/dashboard/security/2fa/start',{});const sec=((await r1.text()).match(/<code[^>]*>([A-Z2-7]{32})</)||[])[1];
+  await P('/dashboard/security/2fa/on',{code:SEC.hotp(sec,Math.floor(Date.now()/3e4))});
+  const rf=await P('/dashboard/refund',{id:'nope'});const rt=await rf.text();ok(rf.status===403&&rt.includes('Confirm it is you'),'money action asks for a code when 2FA is on');
+  const cf=await P('/dashboard/security/confirm',{code:'000000'});ok((await cf.text()).includes('not right'),'wrong confirm code refused');
+  const cf2=await P('/dashboard/security/confirm',{code:SEC.hotp(sec,Math.floor(Date.now()/3e4)+1)});ok((await cf2.text()).includes('Confirmed'),'right code confirms for 10 minutes');
+  const rf2=await P('/dashboard/refund',{id:'nope'});ok(rf2.status!==403,'money action allowed after confirm');
+  const ch=await fetch(G+'/csp-report',{method:'POST',body:'{}'});ok(ch.status===204,'csp report endpoint');
+  const hh=await fetch(G+'/login');ok((hh.headers.get('content-security-policy-report-only')||'').includes('secure.nmi.com'),'pay-page lock in watch mode');}
  // payouts
  await P('/dashboard/payouts/save',{name:'Ads',pct:'20',kind:'ads',share:'team'});await P('/dashboard/payouts/save',{name:'Tax',pct:'15',kind:'tax',share:'me'});r=await P('/dashboard/payouts/save',{name:'Too much',pct:'80',kind:'other'});
  d=await Gt('/dashboard?tab=payouts');ok(d.t.includes('Split your earnings')&&d.t.includes('>Ads<')&&d.t.includes('>Tax<')&&!d.t.includes('Too much</'),'payout buckets saved, over 100% refused');

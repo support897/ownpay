@@ -29,7 +29,7 @@ const cleanUrl=u=>{try{const x=new URL(u);return /^https?:$/.test(x.protocol)?x.
 
 // ---- webhooks to stores: sent now, retried later if the store is down ----
 async function deliver(d){if(d.kind==='shopify'){try{await shopifyMark(await store.get('payment',d.pay));await store.del('outbox',d.id);return true}catch{d.tries=(d.tries||0)+1;if(d.tries>=12){await store.del('outbox',d.id);return false}d.next=Date.now()+Math.min(4**d.tries*1000,216e5);await store.put('outbox',d);return false}}
- try{const r=await fetch(d.url,{method:'POST',headers:{'content-type':'application/json','x-signature':d.sig},body:d.body,signal:AbortSignal.timeout(5000)});if(!r.ok)throw 0;await store.del('outbox',d.id);return true}
+ try{const r=await fetch(d.url,{method:'POST',headers:{'content-type':'application/json','x-signature':d.sig,...(d.sig2?{'x-timestamp':String(d.ts),'x-signature-v2':d.sig2}:{})},body:d.body,signal:AbortSignal.timeout(5000)});if(!r.ok)throw 0;await store.del('outbox',d.id);return true}
  catch{d.tries=(d.tries||0)+1;if(d.tries>=8){await store.del('outbox',d.id);return false}d.next=Date.now()+Math.min(4**d.tries*1000,216e5);await store.put('outbox',d);return false}}
 // Shopify login for one store. Stores that gave Velour a Client ID + secret get a fresh token on their own every day.
 async function shopCfg(mer){const sc=JSON.parse(lib.dec(mer.shopify.cfg));
@@ -38,12 +38,16 @@ if(sc.refresh&&!(sc.exp>Date.now()+3e5)){const k=mer.id;if(!shopCfg.busy)shopCfg
  return {shop:mer.shopify.shop,...sc,secret:sc.secret||sc.csec||E.SHOPIFY_CLIENT_SECRET}}
 async function shopifyMark(x){if(!x||!x.shopify||x.shopify.marked)return;const m=await store.get('merchant',x.merchant);if(!m||!m.shopify)throw new Error('not connected');
  const c=await shopCfg(m);await shopify.markPaid(c,x.shopify.gid);x.shopify.marked=Date.now();await store.put('payment',x)}
+let TS=0;
+async function alertOwners(acctId,subject,text){try{for(const m of await store.list('member',null,500))if(m.acct===acctId&&m.role==='owner'){const u=await store.get('user',m.uid);if(u)mail.send({to:u.email,subject:'Velour alert: '+subject,text:text+'\n\nTime: '+new Date().toISOString()+'\nIf this was not you, change your password and turn on two-step login.'}).catch(()=>{})}}catch{}}
 async function hook(x,type,extra={}){
+ if(type==='payment.paid'&&!x.practice&&x.amount>=((x.risk_review_over)||50000))alertOwners(x.acct,'large payment',`A payment of ${(x.amount/100).toFixed(2)} ${x.currency} was paid (${x.id}).`);
+ if(type==='payment.refunded')alertOwners(x.acct,'refund',`Payment ${x.id} (${(x.amount/100).toFixed(2)} ${x.currency}) was refunded.`);
  await Promise.race([emailer.onEvent(store,x,type,E.BASE_URL||'https://velour.money',(ac,em)=>ac+':'+sha(em).slice(0,16)),new Promise(r=>setTimeout(r,8000))]);
  if(type==='payment.paid'&&x.shopify&&!x.practice){try{await shopifyMark(x)}catch{await store.put('outbox',{id:rid('wh_'),kind:'shopify',pay:x.id,acct:x.acct,created:Date.now(),tries:0,next:Date.now()+(+E.SHOPIFY_RETRY_MS||6e4)})}}
  if(!x.webhook_url)return;const m=await store.get('merchant',x.merchant);if(!m)return;
  const body=JSON.stringify({type,id:x.id,order_id:x.order,status:x.status,amount:x.amount,...extra});
- await deliver({id:rid('wh_'),acct:x.acct,created:Date.now(),url:x.webhook_url,body,sig:sign(m.whsec,body),tries:0,next:0})}
+ await deliver({id:rid('wh_'),acct:x.acct,created:Date.now(),url:x.webhook_url,body,sig:sign(m.whsec,body),ts:(TS=Date.now()),sig2:sign(m.whsec,TS+'.'+body),tries:0,next:0})}
 async function retryOutbox(now=Date.now()){let n=0;for(const d of await store.list('outbox',null,200)){if(d.next<=now){await deliver(d);n++}}return n}
 
 // ---- subscriptions we run ourselves (test acquirer). A real bank adapter runs its own renewals. ----
@@ -81,7 +85,7 @@ async function acceptInvite(token,user){const inv=await store.get('invite',token
 async function handler(q,s){
  const proto=(q.headers['x-forwarded-proto']||'http').split(',')[0],host=q.headers['x-forwarded-host']||q.headers.host,secure=proto==='https';
  const BASE=E.BASE_URL||`${proto}://${host}`,u=new URL(q.url,BASE),p=u.pathname.replace(/\/+$/,'')||'/',M=q.method;
- const H={'x-frame-options':'DENY','x-content-type-options':'nosniff','referrer-policy':'same-origin','permissions-policy':'camera=(), microphone=(), geolocation=(), payment=(self "https://secure.nmi.com")','cross-origin-opener-policy':'same-origin','content-security-policy':"base-uri 'none'; object-src 'none'; frame-ancestors 'none'",...(secure?{'strict-transport-security':'max-age=31536000'}:{})};
+ const H={'x-frame-options':'DENY','x-content-type-options':'nosniff','referrer-policy':'same-origin','permissions-policy':'camera=(), microphone=(), geolocation=(), payment=(self "https://secure.nmi.com")','cross-origin-opener-policy':'same-origin','content-security-policy':"base-uri 'none'; object-src 'none'; frame-ancestors 'none'",'content-security-policy-report-only':"default-src 'self'; script-src 'self' 'unsafe-inline' https://secure.nmi.com https://*.nmi.com https://js.tagadapay.com https://pay.google.com https://applepay.cdn-apple.com https://www.paypal.com; frame-src https://secure.nmi.com https://*.nmi.com https://pay.google.com https://www.paypal.com https://*.tagadapay.com; connect-src 'self' https:; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self' https://secure.nmi.com https://*.nmi.com; report-uri /csp-report",...(secure?{'strict-transport-security':'max-age=31536000'}:{})};
  const send=(c,t,h={})=>{s.writeHead(c,{'content-type':'text/html; charset=utf-8',...H,...h});s.end(t)},json=(c,o)=>send(c,JSON.stringify(o),{'content-type':'application/json'});
  const go=(loc,h={})=>{s.writeHead(303,{location:loc,...H,...h});s.end()};
  try{
@@ -95,9 +99,11 @@ async function handler(q,s){
   if(M==='GET'&&!x.viewed_at&&x.status==='pending'){x.viewed_at=Date.now();await store.put('payment',x)}
   if(M==='POST'&&!x.started_at)x.started_at=Date.now();
   if(M==='POST'){if(x.bank||(x.status!=='pending'&&x.status!=='failed'))return go(`/pay/${x.id}`);
+   {const lk=await store.get('rl','lock:'+x.id);if(lk&&lk.until>Date.now())return go(`/pay/${x.id}`);await store.put('rl',{id:'lock:'+x.id,n:0,until:Date.now()+2e4})}
    const f=parse(await readBody(q));if(!x.email&&emailOk(String(f.email||'').trim()))x.email=String(f.email).trim().toLowerCase();if(f.name&&!x.name)x.name=String(f.name).slice(0,80);
    const ip=clientIp(q),rk='att:'+ip,rec=(await store.get('rl',rk))||{id:rk,times:[],fails:[]},rsk=lib.risk({amount:x.amount,country:x.country,email:x.email,ip,rec},rcfg(mer.risk,x.currency));
    rec.times=[...rec.times.filter(t=>t>Date.now()-6e5),Date.now()];rec.fails=rec.fails.filter(t=>t>Date.now()-6e5);
+   const ek='atte:'+sha(String(x.email||'').toLowerCase()),recE=(await store.get('rl',ek))||{id:ek,times:[],fails:[]},rskE=lib.risk({amount:x.amount,country:x.country,email:x.email,ip,rec:recE},rcfg(mer.risk,x.currency));recE.times=[...recE.times.filter(t=>t>Date.now()-6e5),Date.now()];recE.fails=recE.fails.filter(t=>t>Date.now()-6e5);await store.put('rl',recE);if(rskE.decision==='block'&&rsk.decision!=='block'){rsk.decision='block';rsk.flags=[...rsk.flags,'email: '+rskE.flags.join(', ')]}
    if(rsk.decision==='block'){x.risk=rsk;await store.put('rl',rec);await store.put('payment',x);return send(429,ui.checkout(x,mer,{notice:'This payment was paused for your safety. Wait a few minutes and try again, or contact the store.'}))}
    const t=await acq.tokenize(f);let r={ok:false};if(t.ok)r=await acq.charge(t.token,t.last4,x.amount,false);
    x.status=r.ok?'paid':'failed';x.method='card';if(!r.ok)x.fail_reason=r.reason||'Card declined';x.ref=r.ref;x.last4=t.last4;x.risk=rsk;if(!r.ok)rec.fails.push(Date.now());await store.put('rl',rec);
@@ -150,7 +156,8 @@ async function handler(q,s){
   return send(200,ui.link(l,mer,''))}
  // ----- API for stores (Bearer key). Each key belongs to one store in one account. -----
  if(p==='/v1/sessions'&&M==='POST'){const mer=await merchantByKey();if(!mer)return json(401,{error:'bad api key'});
-  const r=await makeSession(mer,parse(await readBody(q)),BASE);return json(r.code,r.body)}
+  const ik=String(q.headers['idempotency-key']||'').slice(0,100);let idk;if(ik){idk='idem:'+mer.id+':'+sha(ik);const old=await store.get('idem',idk);if(old&&old.at>Date.now()-864e5)return json(old.code,old.body)}
+  const r=await makeSession(mer,parse(await readBody(q)),BASE);if(idk&&r.code===200)await store.put('idem',{id:idk,at:Date.now(),code:r.code,body:r.body});return json(r.code,r.body)}
  if((m=p.match(/^\/v1\/payments\/(\w+)\/refund$/))&&M==='POST'){const mer=await merchantByKey();if(!mer)return json(401,{error:'bad api key'});
   const x=await store.get('payment',m[1]);if(!x||x.merchant!==mer.id)return json(404,{error:'not found'});if(x.status!=='paid')return json(400,{error:'not refundable',status:x.status});
   try{await doRefund(x)}catch(e){return json(502,{error:e.message})}return json(200,{id:x.id,status:x.status})}
@@ -244,6 +251,7 @@ async function handler(q,s){
   const y=await store.get('payment',payId);return go(y.status!=='pending'&&y.return_url?join(y.return_url,`pay_id=${y.id}&status=${y.status}`):`/pay/${y.id}`)}
 
  // ----- timers: Vercel Cron calls this daily; locally a timer does it -----
+ if(p==='/csp-report'&&M==='POST'){const r=(await readBody(q)).slice(0,600);console.log('CSP-REPORT '+r);return send(204,'')}
  if(p==='/api/cron'){if(!E.CRON_SECRET||bearer()!==E.CRON_SECRET)return send(401,'no');let sw=0;for(const ac of await store.list('account',null,500))sw+=await emailer.sweep(store,BASE,(x,y)=>x+':'+sha(y).slice(0,16),ac);return json(200,{billed:await billDue(),retried:await retryOutbox(),emails:sw})}
  if(p==='/v1/admin/bill'&&E.ADMIN_KEY&&u.searchParams.get('admin')===E.ADMIN_KEY&&E.ALLOW_TIME_TRAVEL==='1'){return json(200,{billed:await billDue(Date.now()+(+u.searchParams.get('advance_ms')||0)),retried:await retryOutbox(Date.now()+1e9)})}
  if(p==='/health')return json(200,{ok:true,db:store.kind});
@@ -345,6 +353,9 @@ async function handler(q,s){
   if(!me)return send(401,ui.login('',''));
   if(me.none)return send(403,ui.login('You no longer have access to any workspace. Ask an owner for a new invite.',''));
   const{user,acct,role,accounts}=me,can=RL.can(role),canW=!!can.build,isOwner=role==='owner',wantJson=(q.headers.accept||'').includes('application/json');
+  const STEP=['/dashboard/refund','/dashboard/payouts/save','/dashboard/payouts/paid','/dashboard/payouts/delete','/dashboard/bank/connect','/dashboard/mail/provider','/dashboard/store/settings','/dashboard/invite'];
+  if(M==='POST'&&user.mfa&&user.mfa.on&&STEP.some(s=>p===s||p.startsWith(s+'/'))&&!((me.session.stepup||0)>Date.now()))return send(403,ui.head('Confirm')+`<div class=center><form class=card method=post action=/dashboard/security/confirm><div class=brand><i></i>VELOUR</div><h1 class=serif style="font-size:30px">Confirm it is you</h1><p class=fine style="text-align:left">This action moves money or keys. Type the 6 numbers from your app. Then do the action again. You stay confirmed for 10 minutes.</p><label for=c>Code</label><input id=c name=code autocomplete=one-time-code autofocus required maxlength=14><button class=go>Confirm</button></form></div>`);
+  if(M==='POST'&&STEP.some(s=>p===s||p.startsWith(s+'/'))&&!(user.mfa&&user.mfa.on))alertOwners(acct.id,'sensitive action without two-step login','Action: '+p+' by '+user.email+'. Two-step login is off for this user.');
   const back=t=>go(`/dashboard?tab=${t}`),cback=(f,t)=>f&&typeof f.back==='string'&&f.back.startsWith(acct.id+':')?go('/dashboard/customer?id='+encodeURIComponent(f.back)):back(t),deny=()=>send(403,'You do not have permission to do that.');
   const view=async(tab,extra={})=>{
    if(tab==='hub'&&!extra.hostProjects){const fr=await store.get('account',acct.id),hp={};await Promise.all(((fr&&fr.hosts)||[]).map(async h=>{try{hp[h.provider]=await hosts.projects(h.provider,lib.dec(h.token))}catch{hp[h.provider]=[]}}));extra={...extra,hostProjects:hp}}
@@ -374,6 +385,7 @@ async function handler(q,s){
     const key='sk_test_'+crypto.randomBytes(16).toString('hex');Object.assign(mer,{prefix:key.slice(0,14),whsec:'whsec_'+crypto.randomBytes(16).toString('hex'),_idx:sha(key)});await store.put('merchant',mer);
     return send(200,await view('connect',{reveal:{name:mer.name,key,whsec:mer.whsec,rolled:true}}))}
    if(p.startsWith('/dashboard/security/')){const uu=await store.get('user',user.id),sv=async(m,e={})=>send(200,await view('security',{flash:m,...e}));
+    if(p==='/dashboard/security/confirm'){if(!uu.mfa||!uu.mfa.on)return sv('Turn on two-step login first.');if(await limited('stp:'+user.id))return send(429,'Too many tries.');const n=SEC.totpOk(lib.dec(uu.mfa.secret),f.code);if(n&&n>(uu.mfa.last||0)){uu.mfa.last=n;await store.put('user',uu)}else if(!SEC.useCode(uu.mfa,f.code)){await strike('stp:'+user.id);await SEC.log(store,acct.id,user.email,'Wrong confirm code',clientIp(q));return sv('That code is not right.')}else await store.put('user',uu);await store.put('session',{...me.session,stepup:Date.now()+6e5});await SEC.log(store,acct.id,user.email,'Confirmed with code',clientIp(q));return sv('Confirmed for 10 minutes. Now do your action again.')}
     if(p==='/dashboard/security/2fa/start'){const sec=SEC.secret();uu.mfa_pending=lib.enc(sec);await store.put('user',uu);return sv('',{secx:{pending:{secret:sec,uri:SEC.uri(sec,uu.email)}}})}
     if(p==='/dashboard/security/2fa/on'){if(!uu.mfa_pending)return sv('Start again.');const sec=lib.dec(uu.mfa_pending),n=SEC.totpOk(sec,f.code);if(!n)return sv('That code is not right. Try the next one.',{secx:{pending:{secret:sec,uri:SEC.uri(sec,uu.email)}}});const c=SEC.newCodes();uu.mfa={on:true,secret:lib.enc(sec),rec:c.hashed,last:n};delete uu.mfa_pending;await store.put('user',uu);await SEC.log(store,acct.id,user.email,'Two-step login turned on',clientIp(q));return sv('Two-step login is on.',{secx:{codes:c.plain}})}
     if(p==='/dashboard/security/2fa/off'){if(!uu.mfa||!pwOk(String(f.password||''),uu.pass))return sv('Password is not right.');const n=SEC.totpOk(lib.dec(uu.mfa.secret),f.code);if(!n&&!SEC.useCode(uu.mfa,f.code))return sv('Code is not right.');delete uu.mfa;await store.put('user',uu);await SEC.log(store,acct.id,user.email,'Two-step login turned off',clientIp(q));return sv('Two-step login is off.')}
@@ -398,7 +410,7 @@ async function handler(q,s){
      const r=await makeSession(mer,{amount:lib.toMinor(String(amt),cur),currency:cur,email:c.email,description:what,order_id:what},BASE,{noTax:true,extra:{name:c.name||undefined}});if(r.code!==200)return custPage(c,r.body.error||'Could not make the link.');
      const m=await emailer.send(store,fr,{to:c.email,subject:emailer.fill(emailer.tplOf(fr,'payment.request').subject,{store:fr.name}),text:emailer.fill(emailer.tplOf(fr,'payment.request').body,{name:c.name||c.email.split('@')[0],amount:cur+' '+amt.toFixed(2),store:fr.name,link:r.body.url}),customer:c.id,event:'payment.request',storeName:fr.name});return custPage(c,m.ok?'Pay link emailed: '+r.body.url:'Link made but the email failed: '+r.body.url+' ('+m.error+')')}
    }
-   if(p==='/dashboard/refund'){SEC.log(store,acct.id,user.email,'Refund requested',clientIp(q));if(!can.money)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id)return send(404,'Not found');if(x.status==='paid'){try{await doRefund(x)}catch(e){return send(502,await view('payments',{flash:e.message}))}}return cback(f,'payments')}
+   if(p==='/dashboard/refund'){SEC.log(store,acct.id,user.email,'Refund requested',clientIp(q));if(!can.money)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id)return send(404,'Not found');if(x.status==='paid'&&!(await store.once('refundlock',x.id))){return cback(f,'payments')}if(x.status==='paid'){try{await doRefund(x)}catch(e){return send(502,await view('payments',{flash:e.message}))}}return cback(f,'payments')}
    if(p==='/dashboard/payment/paid'){if(!can.money)return deny();const x=await store.get('payment',f.id);if(!x||x.acct!==acct.id||x.bank!=='manual'&&x.bank!=='hosted')return send(404,'Not found');if(x.status==='pending'){x.status='paid';x.ref='manual';await store.put('payment',x);await recordCustomer(x);await hook(x,'payment.paid',{tax:x.tax,subtotal:x.subtotal,currency:x.currency})}return back('payments')}
    if(p==='/dashboard/cancel'){if(!can.money)return deny();const sb=await store.get('sub',f.id);if(!sb||sb.acct!==acct.id)return send(404,'Not found');await doCancel(sb,'merchant');return cback(f,'subscriptions')}
    if(p==='/dashboard/invite'){if(!can.team)return deny();SEC.log(store,acct.id,user.email,'Team invite sent',clientIp(q));const email=String(f.email||'').trim().toLowerCase();if(!emailOk(email))return send(400,await view('team',{flash:'Enter a valid email address.'}));
