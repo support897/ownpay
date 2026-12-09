@@ -67,4 +67,5 @@ const pay=(id,card)=>fetch(G+'/pay/'+id,{method:'POST',redirect:'manual',headers
  const ac=(await N('/dashboard?tab=account')).t;ok(ac.includes('Show setup guide again'),'guide is findable in settings');
  await N('/dashboard/setup',{form:{do:'reset'}});ok((await N('/dashboard?tab=overview')).t.includes('Finish setting up'),'guide comes back from settings');
  ok(!(await V('/dashboard?tab=overview')).t.includes('Take me there'),'viewer gets no setup steps');
+ const pg=(await N('/dashboard?tab=overview')).t;ok(pg.includes('viewport-fit=cover')&&pg.includes('min-width:2000px')&&pg.includes('max-width:380px')&&pg.includes('pointer:coarse'),'screen adapt rules shipped (phone, tablet, wide, touch, notch)');
  console.log(`\n${pass} passed, ${fail} failed`);srv.kill();fs.rmSync(DB,{force:true});process.exit(fail?1:0)})().catch(e=>{console.error(e);srv.kill();process.exit(1)});
