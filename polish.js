@@ -30,6 +30,7 @@ button.go,.btn.go{background:linear-gradient(135deg,#2c4a3e,#1b3128);box-shadow:
 .who2{display:flex;align-items:center;gap:12px;justify-content:flex-end}.who2 .nm{font-weight:500;white-space:nowrap;max-width:180px;overflow:hidden;text-overflow:ellipsis}.who2 .st{font-size:12px;color:var(--soft);white-space:nowrap}
 .who2 .tx{text-align:right;line-height:1.25}
 @media(max-width:900px){.dtop{grid-template-columns:auto 1fr;grid-template-areas:"a c" "b b"}.dtop .lg{grid-area:a}.dtop .who2{grid-area:c}.dtop .sbox{grid-area:b;max-width:none}.dtop .lg b{font-size:17px}.dtop .lg svg{width:42px;height:42px}.who2 .st{display:none}}@media(max-width:480px){.who2 .tx{display:none}}
+.panel form>button,.panel form>div>button,.panel form>.go{margin-top:16px}
 .actrow{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}.actrow form{display:inline-block;margin:0}.actrow .mini,.actrow button{height:42px;padding:0 20px}
 .k-green{--c:#1f7a4d;--bg:#e1f2e8}.k-blue{--c:#2a5f9e;--bg:#e1ecf8}.k-amber{--c:#8a6414;--bg:#fcf0d6}.k-red{--c:#a1362b;--bg:#f9e2df}.k-purple{--c:#6b3fa0;--bg:#ece4f6}
 .ico2{display:grid;place-items:center;width:46px;height:46px;border-radius:14px;background:var(--bg);color:var(--c);font-size:20px;flex:none}
