@@ -57,7 +57,7 @@ const etok=id=>sha('escrow:'+(E.ENC_KEY||'dev')+id).slice(0,24),tokOk=(id,t)=>{c
 let RESCUE=null;
 async function billDue(now=Date.now()){let n=0;
  for(const px of await store.list('payment',null,2000)){if(!px.escrow)continue;let ch=escrow.sync(px,now);if(escrow.due(px,now)){escrow.release(px,'auto',now);ch=true;n++}if(ch)await store.put('payment',px)}
- for(const sb of await store.list('sub',null,1000)){if(sb.status==='canceled'||sb.bank||sb.next>now)continue;
+ for(const sb of await store.list('sub',null,1000)){if(sb.status==='canceled'||sb.bank||sb.next>now)continue;if(!(await store.once('billclaim',sb.id+':'+sb.next+':'+(sb.tries||0))))continue;
   const r=sb.vault?await vaultCharge(sb):await acq.charge(sb.token,sb.last4,sb.amount,true);n++;
   if(r.ok){sb.invoices.push({at:now,amount:sb.amount,status:'paid',ref:r.ref});sb.tries=0;sb.status='active';sb.next=sb.next+stepMs(sb);await store.put('sub',sb);await hook(sb,'invoice.paid',{subscription:sb.id})}
   else{sb.tries=(sb.tries||0)+1;sb.invoices.push({at:now,amount:sb.amount,status:'failed'});
@@ -163,7 +163,7 @@ async function handler(q,s){
   return send(200,ui.link(l,mer,''))}
  // ----- API for stores (Bearer key). Each key belongs to one store in one account. -----
  if(p==='/v1/sessions'&&M==='POST'){const mer=await merchantByKey();if(!mer)return json(401,{error:'bad api key'});
-  const ik=String(q.headers['idempotency-key']||'').slice(0,100);let idk;if(ik){idk='idem:'+mer.id+':'+sha(ik);const old=await store.get('idem',idk);if(old&&old.at>Date.now()-864e5)return json(old.code,old.body)}
+  const ik=String(q.headers['idempotency-key']||'').slice(0,100);let idk;if(ik){idk='idem:'+mer.id+':'+sha(ik);let old=await store.get('idem',idk);if(old&&old.at>Date.now()-864e5)return json(old.code,old.body);if(!(await store.once('idemclaim',idk+':'+Math.floor(Date.now()/6e4)))){await new Promise(r=>setTimeout(r,1500));old=await store.get('idem',idk);if(old)return json(old.code,old.body);return json(409,{error:'same request is still running'})}}
   const r=await makeSession(mer,parse(await readBody(q)),BASE);if(idk&&r.code===200)await store.put('idem',{id:idk,at:Date.now(),code:r.code,body:r.body});return json(r.code,r.body)}
  if((m=p.match(/^\/v1\/payments\/(\w+)\/refund$/))&&M==='POST'){const mer=await merchantByKey();if(!mer)return json(401,{error:'bad api key'});
   const x=await store.get('payment',m[1]);if(!x||x.merchant!==mer.id)return json(404,{error:'not found'});if(x.status!=='paid')return json(400,{error:'not refundable',status:x.status});
@@ -297,7 +297,7 @@ async function handler(q,s){
  const accessOk=async c=>{c=String(c||'').trim().toUpperCase();if(!c)return false;if(fcodes.map(x=>x.toUpperCase()).includes(c))return true;const r=await store.get('pinv',c);return !!(r&&!r.used)};
  const accessTake=async c=>{c=String(c||'').trim().toUpperCase();const r=await store.get('pinv',c);if(r&&!r.used){r.used=Date.now();await store.put('pinv',r)}};
  const gateOk=async(invite,access,email)=>{if(OPEN)return true;if(invite){const i=await store.get('invite',invite);return !!(i&&i.exp>Date.now()&&i.email===email)}return accessOk(access)};
- const makeUser=async d=>{if(!(await store.once('email',d.email)))return null;const user={id:rid('u_'),email:d.email,name:String(d.name||d.email.split('@')[0]).slice(0,60),pass:d.pass,created:Date.now(),verified:Date.now()};await store.put('user',{...user,_idx:d.email});
+ const makeUser=async d=>{if(!(await store.once('email',d.email)))return null;if(!d.invite&&d.access&&!(await store.once('pinvclaim',String(d.access).trim().toUpperCase()))){await store.del('email',d.email);return null}const user={id:rid('u_'),email:d.email,name:String(d.name||d.email.split('@')[0]).slice(0,60),pass:d.pass,created:Date.now(),verified:Date.now()};await store.put('user',{...user,_idx:d.email});
   let acctId=null;if(d.invite)acctId=await acceptInvite(d.invite,user);
   if(!acctId){const a={id:rid('a_'),name:String(d.workspace||user.name+"'s business").slice(0,60),owner:user.id,created:Date.now()};await store.put('account',a);await addMember(a.id,user.id,'owner');acctId=a.id}
   if(!d.invite&&d.access)await accessTake(d.access);return {user,acctId}};
