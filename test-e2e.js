@@ -39,6 +39,13 @@ http.createServer(handler).listen(3559,async()=>{try{
  // cron
  const cr=await fetch(G+'/api/cron',{headers:{authorization:'Bearer cs'}});ok(cr.status===200,'cron endpoint works');
  const bad=await fetch(G+'/api/cron');ok(bad.status===401,'cron locked without secret');
+ // payouts
+ await P('/dashboard/payouts/save',{name:'Ads',pct:'20',kind:'ads',share:'team'});await P('/dashboard/payouts/save',{name:'Tax',pct:'15',kind:'tax',share:'me'});r=await P('/dashboard/payouts/save',{name:'Too much',pct:'80',kind:'other'});
+ d=await Gt('/dashboard?tab=payouts');ok(d.t.includes('Split your earnings')&&d.t.includes('>Ads<')&&d.t.includes('>Tax<')&&!d.t.includes('Too much</'),'payout buckets saved, over 100% refused');
+ const fa=await store.get('account',acct.id);ok(fa.splits.length===2,'2 buckets');
+ await P('/dashboard/payouts/paid',{bucket:fa.splits[0].id,period:require('./payouts').period('')});d=await Gt('/dashboard?tab=payouts');ok(d.t.includes('Paid out'),'mark paid out');
+ // team member only sees shared
+ const {handler:_h}=require('./app');
  // team invite email + code reset
  await P('/dashboard/invite',{email:'new@x.test',role:'viewer'});ok(mails.some(m=>m.to[0]==='new@x.test'&&m.text.includes('/signup?invite=')),'team invite emailed with join link');
  // copy my page
