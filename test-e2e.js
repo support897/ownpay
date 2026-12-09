@@ -80,6 +80,8 @@ http.createServer(handler).listen(3559,async()=>{try{
   const od=await Gt('/dashboard?tab=overview');ok(od.t.includes('Today')&&od.t.includes('Hide amounts'),'Today panel and hide-amounts on Home');
   const L=CON.letter({acct:{name:'X'},payments:[],customers:[],audit:[],subs:[]});ok(L.text.includes('All calm'),'weekly letter builds');
   const rc=await fetch(G+'/receipt/pay_nope');ok(rc.status===404,'receipt hidden for unknown payment');}
+ // hardening
+ {const SEC=require('./security');ok(await SEC.pwned('password1234'),'leaked password refused');const sx=await fetch(G+'/.well-known/security.txt');ok(sx.status===200,'security.txt');const pd=require('./concierge').pdf({name:'A'},{id:'pay_x',amount:100,currency:'AUD',status:'paid'});ok(pd.slice(0,5).toString()==='%PDF-'&&pd.toString().includes('%%EOF'),'receipt PDF builds');const lh=await fetch(G+'/login');ok((lh.headers.get('content-security-policy')||'').includes("connect-src 'self'"),'login page CSP enforced');const vp=await P('/dashboard/vip',{vip_min:'500'});ok(vp.status<400,'VIP level can be set')}
  // payouts
  await P('/dashboard/payouts/save',{name:'Ads',pct:'20',kind:'ads',share:'team'});await P('/dashboard/payouts/save',{name:'Tax',pct:'15',kind:'tax',share:'me'});r=await P('/dashboard/payouts/save',{name:'Too much',pct:'80',kind:'other'});
  d=await Gt('/dashboard?tab=payouts');ok(d.t.includes('Split your earnings')&&d.t.includes('>Ads<')&&d.t.includes('>Tax<')&&!d.t.includes('Too much</'),'payout buckets saved, over 100% refused');

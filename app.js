@@ -29,7 +29,7 @@ const cleanUrl=u=>{try{const x=new URL(u);return /^https?:$/.test(x.protocol)?x.
 
 // ---- webhooks to stores: sent now, retried later if the store is down ----
 async function deliver(d){if(d.kind==='shopify'){try{await shopifyMark(await store.get('payment',d.pay));await store.del('outbox',d.id);return true}catch{d.tries=(d.tries||0)+1;if(d.tries>=12){await store.del('outbox',d.id);return false}d.next=Date.now()+Math.min(4**d.tries*1000,216e5);await store.put('outbox',d);return false}}
- try{const r=await fetch(d.url,{method:'POST',headers:{'content-type':'application/json','x-signature':d.sig,...(d.sig2?{'x-timestamp':String(d.ts),'x-signature-v2':d.sig2}:{})},body:d.body,signal:AbortSignal.timeout(5000)});if(!r.ok)throw 0;await store.del('outbox',d.id);return true}
+ try{if(!require('./adapters/custom').hostOk(d.url)){await store.del('outbox',d.id);return false}const r=await fetch(d.url,{redirect:'manual',method:'POST',headers:{'content-type':'application/json','x-signature':d.sig,...(d.sig2?{'x-timestamp':String(d.ts),'x-signature-v2':d.sig2}:{})},body:d.body,signal:AbortSignal.timeout(5000)});if(!r.ok)throw 0;await store.del('outbox',d.id);return true}
  catch{d.tries=(d.tries||0)+1;if(d.tries>=8){await store.del('outbox',d.id);return false}d.next=Date.now()+Math.min(4**d.tries*1000,216e5);await store.put('outbox',d);return false}}
 // Shopify login for one store. Stores that gave Velour a Client ID + secret get a fresh token on their own every day.
 async function shopCfg(mer){const sc=JSON.parse(lib.dec(mer.shopify.cfg));
@@ -76,8 +76,8 @@ const mfaAudit=async(user,what,ip)=>{for(const m of await store.list('member',nu
 async function finishLogin(user,acctId,meta){const tok=await startSession(user,acctId,meta);const h=SEC.sha(meta.ip||'').slice(0,12);
  if(!(user.ips||[]).includes(h)){const first=!(user.ips||[]).length;user.ips=[...(user.ips||[]),h].slice(-20);await store.put('user',user);if(!first)mail.send({to:user.email,subject:'New sign-in to Velour',text:'Someone signed in to your Velour account from a new place.\n\nDevice: '+(meta.ua||'unknown')+'\nTime: '+new Date().toISOString()+'\n\nIf this was you, ignore this. If not, change your password now and turn on two-step login.'}).catch(()=>{})}
  await mfaAudit(user,'Signed in',meta.ip);return tok}
-async function startSession(user,acct,meta={}){const tok=crypto.randomBytes(32).toString('hex');await store.put('session',{id:sha(tok),uid:user.id,acct,exp:Date.now()+2592e6,created:Date.now(),ua:meta.ua,ipx:meta.ip?sha(meta.ip).slice(0,12):undefined});return tok}
-const setCookie=(tok,secure)=>`op_s=${tok}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure?'; Secure':''}`;
+async function startSession(user,acct,meta={}){const tok=crypto.randomBytes(32).toString('hex');await store.put('session',{id:sha(tok),uid:user.id,acct,exp:Date.now()+1209600e3,created:Date.now(),ua:meta.ua,ipx:meta.ip?sha(meta.ip).slice(0,12):undefined});return tok}
+const setCookie=(tok,secure)=>`op_s=${tok}; HttpOnly; SameSite=Lax; Path=/; Max-Age=1209600${secure?'; Secure':''}`;
 async function limited(key){const r=await store.get('rl',key);return r&&r.n>=10&&r.until>Date.now()}
 async function strike(key){const r=(await store.get('rl',key))||{id:key,n:0};if(r.until&&r.until<Date.now())r.n=0;r.n++;r.until=Date.now()+9e5;await store.put('rl',r)}
 async function addMember(acctId,uid,role){await store.put('member',{id:acctId+':'+uid,acct:acctId,uid,role,_idx:uid,created:Date.now()})}
@@ -87,8 +87,9 @@ async function handler(q,s){
  const proto=(q.headers['x-forwarded-proto']||'http').split(',')[0],host=q.headers['x-forwarded-host']||q.headers.host,secure=proto==='https';
  const BASE=E.BASE_URL||`${proto}://${host}`,u=new URL(q.url,BASE),p=u.pathname.replace(/\/+$/,'')||'/',M=q.method;
  const H={'x-frame-options':'DENY','x-content-type-options':'nosniff','referrer-policy':'same-origin','permissions-policy':'camera=(), microphone=(), geolocation=(), payment=(self "https://secure.nmi.com")','cross-origin-opener-policy':'same-origin','content-security-policy':"base-uri 'none'; object-src 'none'; frame-ancestors 'none'",'content-security-policy-report-only':"default-src 'self'; script-src 'self' 'unsafe-inline' https://secure.nmi.com https://*.nmi.com https://js.tagadapay.com https://pay.google.com https://applepay.cdn-apple.com https://www.paypal.com; frame-src https://secure.nmi.com https://*.nmi.com https://pay.google.com https://www.paypal.com https://*.tagadapay.com; connect-src 'self' https:; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self' https://secure.nmi.com https://*.nmi.com; report-uri /csp-report",...(secure?{'strict-transport-security':'max-age=31536000'}:{})};
- const send=(c,t,h={})=>{s.writeHead(c,{'content-type':'text/html; charset=utf-8',...H,...h});s.end(t)},json=(c,o)=>send(c,JSON.stringify(o),{'content-type':'application/json'});
- const go=(loc,h={})=>{s.writeHead(303,{location:loc,...H,...h});s.end()};
+ const ENFORCE=/^\/(dashboard|login|signup|logout)/.test(p)?{'content-security-policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"}:{};
+ const send=(c,t,h={})=>{s.writeHead(c,{'content-type':'text/html; charset=utf-8',...H,...ENFORCE,...h});s.end(t)},json=(c,o)=>send(c,JSON.stringify(o),{'content-type':'application/json'});
+ const go=(loc,h={})=>{s.writeHead(303,{location:loc,...H,...ENFORCE,...h});s.end()};
  try{
  if(M==='POST'&&q.headers.origin&&new URL(q.headers.origin).host!==host)return send(403,'Cross-site request blocked');
  const bearer=()=>(q.headers.authorization||'').replace('Bearer ','');
@@ -96,6 +97,7 @@ async function handler(q,s){
 
  // ----- receipt and invoice request -----
  let mm=p.match(/^\/receipt\/(\w+)$/);if(mm){const x=await store.get('payment',mm[1]);if(!x||x.status==='pending'||x.practice)return send(404,'Not found');const mer=await store.get('merchant',x.merchant);return send(200,CON.receipt(ui.head,mer||{name:'Receipt'},x))}
+ mm=p.match(/^\/receipt\/(\w+)\.pdf$/);if(mm){const x=await store.get('payment',mm[1]);if(!x||x.status==='pending'||x.practice)return send(404,'Not found');const mer=await store.get('merchant',x.merchant);const pdf=CON.pdf(mer||{name:'Receipt'},x);s.writeHead(200,{'content-type':'application/pdf','content-disposition':'inline; filename="receipt-'+x.id+'.pdf"',...H});return s.end(pdf)}
  mm=p.match(/^\/pay\/(\w+)\/invoice$/);if(mm){const x=await store.get('payment',mm[1]);if(!x||x.status==='paid')return send(404,'Not found');const mer=await store.get('merchant',x.merchant);if(M==='GET')return send(200,CON.invoicePage(ui.head,mer,x,'',''));
   const f=parse(await readBody(q)),em=String(f.email||'').trim().toLowerCase();if(await limited('inv:'+clientIp(q)))return send(429,'Too many tries.');await strike('inv:'+clientIp(q));if(!emailOk(em))return send(400,CON.invoicePage(ui.head,mer,x,'','Type a real email.'));x.email=x.email||em;x.note=String(f.note||'').slice(0,300);x.invoice_requested=Date.now();await store.put('payment',x);alertOwners(x.acct,'invoice asked',`${em} asked for an invoice or bank transfer for ${(x.amount/100).toFixed(2)} ${x.currency} (${x.id}).${x.note?' Note: '+x.note:''}`);return send(200,CON.invoicePage(ui.head,mer,x,'Sent. The store will contact you.',''))}
  // ----- public: checkout page -----
@@ -256,6 +258,7 @@ async function handler(q,s){
   const y=await store.get('payment',payId);return go(y.status!=='pending'&&y.return_url?join(y.return_url,`pay_id=${y.id}&status=${y.status}`):`/pay/${y.id}`)}
 
  // ----- timers: Vercel Cron calls this daily; locally a timer does it -----
+ if(p==='/.well-known/security.txt'){s.writeHead(200,{'content-type':'text/plain',...H});return s.end('Contact: mailto:hello@velour.money\nExpires: 2027-12-31T00:00:00.000Z\nPreferred-Languages: en\nCanonical: https://velour.money/.well-known/security.txt\n')}
  if(p==='/csp-report'&&M==='POST'){const r=(await readBody(q)).slice(0,600);console.log('CSP-REPORT '+r);return send(204,'')}
  if(p==='/api/cron'){if(!E.CRON_SECRET||bearer()!==E.CRON_SECRET)return send(401,'no');if(new Date().getUTCDay()===1)for(const ac of await store.list('account',null,500)){if((ac.letter_at||0)>Date.now()-5*864e5)continue;ac.letter_at=Date.now();await store.put('account',ac);const L=CON.letter({acct:ac,payments:await store.list('payment',ac.id,2000),customers:await store.list('customer',ac.id,2000),audit:await store.list('audit',ac.id,200),subs:await store.list('sub',ac.id,500)});alertOwners(ac.id,'weekly',L.text).catch(()=>{})}
  let sw=0;for(const ac of await store.list('account',null,500))sw+=await emailer.sweep(store,BASE,(x,y)=>x+':'+sha(y).slice(0,16),ac);return json(200,{billed:await billDue(),retried:await retryOutbox(),emails:sw})}
@@ -280,7 +283,7 @@ async function handler(q,s){
  if(p==='/reset'){if(M==='GET')return send(200,ui2.reset('',String(u.searchParams.get('email')||'').slice(0,120)));
   const f=parse(await readBody(q)),email=String(f.email||'').trim().toLowerCase(),code=String(f.code||'').replace(/\D/g,''),pw=String(f.password||''),bad=(c,m)=>send(c,ui2.reset(m,email)),rk='ip:'+clientIp(q)+':rs';
   if(await limited(rk))return bad(429,'Too many tries. Wait 15 minutes.');
-  if(pw.length<10)return bad(400,'Use a password with at least 10 characters.');
+  if(pw.length<10)return bad(400,'Use a password with at least 10 characters.');if(await SEC.pwned(pw))return bad(400,'That password was found in a public leak. Pick a different one.');
   const rec=await store.get('reset',sha('rs:'+email));
   if(!rec||rec.exp<Date.now()||rec.tries>=5){await strike(rk);return bad(400,'That code is not valid any more. Ask for a new one.')}
   rec.tries++;await store.put('reset',rec);
@@ -308,7 +311,7 @@ async function handler(q,s){
   if(await limited('ip:'+ipk()+':'+email))return fail(429,'Too many tries. Wait 15 minutes.');
   if(!emailOk(email))return fail(400,'Enter a valid email address.');
   let user;
-  if(isUp){const pw=String(f.password||'');if(pw.length<10)return fail(400,'Use a password with at least 10 characters.');
+  if(isUp){const pw=String(f.password||'');if(await SEC.pwned(pw))return fail(400,'That password was found in a public leak. Pick a different one.');if(pw.length<10)return fail(400,'Use a password with at least 10 characters.');
    if(await store.byIdx('user',email))return fail(400,'That email already has an account. Sign in instead.');
    if(!(await gateOk(invite,access,email))){await strike('ip:'+ipk()+':'+email);return fail(403,invite?'This invite is for a different email, or it expired.':'Velour is invite only. Enter a valid invite code.')}
    const pend={id:email,email,name:String(f.name||email.split('@')[0]).slice(0,60),pass:pwHash(pw),workspace:String(f.workspace||'').slice(0,60),invite,access};
@@ -375,7 +378,7 @@ async function handler(q,s){
    const fa=await store.get('account',acct.id);return ui.dash({splits:(fa&&fa.splits)||[],paidouts:tab==='payouts'?await store.list('payout',acct.id,300):[],prange:u.searchParams.get('range')==='all'?'all':'',pickM:extra.pick||u.searchParams.get('pick')||'',tab,user,acct,role,can,canW,isOwner,accounts,payments:payments.map(x=>{if(x.escrow)escrow.sync(x);return x}),subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,setup:(fresh&&fresh.setup)||null,hosts:((fresh&&fresh.hosts)||[]).map(h=>({id:h.id,provider:h.provider,who:h.who})),codes:(await store.list('pinv',acct.id)),ai:((fresh&&fresh.ai)||[]).map(c=>({id:c.id,provider:c.provider,label:c.label,model:c.model})),...extra})};
   if(M==='POST'&&p.startsWith('/dashboard/account/')){const f=parse(await readBody(q)),flash=async m=>send(200,await view_('account',{flash:m})),view_=(t,e)=>view(t,e);
    if(p==='/dashboard/account/name'){const n=String(f.name||'').trim().slice(0,60);if(!n)return await flash('Type your name.');await store.put('user',{...user,name:n,_idx:user.email});return await flash('Saved.')}
-   if(p==='/dashboard/account/password'){SEC.log(store,acct.id,user.email,'Password changed',clientIp(q));if(!pwOk(String(f.current||''),user.pass))return await flash('Your current password is not right.');const pw=String(f.password||'');if(pw.length<10)return await flash('Use at least 10 characters.');
+   if(p==='/dashboard/account/password'){SEC.log(store,acct.id,user.email,'Password changed',clientIp(q));if(!pwOk(String(f.current||''),user.pass))return await flash('Your current password is not right.');const pw=String(f.password||'');if(pw.length<10)return await flash('Use at least 10 characters.');if(await SEC.pwned(pw))return await flash('That password was found in a public leak. Pick a different one.');
     const nu={...user,pass:pwHash(pw),pwv:Date.now()};await store.put('user',{...nu,_idx:user.email});const t=await startSession(nu,acct.id);return go('/dashboard?tab=account',{'set-cookie':setCookie(t,secure)})}
    if(p==='/dashboard/account/delete'){if(String(f.confirm||'').trim()!=='DELETE'||!pwOk(String(f.current||''),user.pass))return await flash('Type DELETE and your current password to confirm.');
     const ms=await store.listIdx('member',user.id);
@@ -396,6 +399,7 @@ async function handler(q,s){
     if(p==='/dashboard/security/2fa/on'){if(!uu.mfa_pending)return sv('Start again.');const sec=lib.dec(uu.mfa_pending),n=SEC.totpOk(sec,f.code);if(!n)return sv('That code is not right. Try the next one.',{secx:{pending:{secret:sec,uri:SEC.uri(sec,uu.email)}}});const c=SEC.newCodes();uu.mfa={on:true,secret:lib.enc(sec),rec:c.hashed,last:n};delete uu.mfa_pending;await store.put('user',uu);await SEC.log(store,acct.id,user.email,'Two-step login turned on',clientIp(q));return sv('Two-step login is on.',{secx:{codes:c.plain}})}
     if(p==='/dashboard/security/2fa/off'){if(!uu.mfa||!pwOk(String(f.password||''),uu.pass))return sv('Password is not right.');const n=SEC.totpOk(lib.dec(uu.mfa.secret),f.code);if(!n&&!SEC.useCode(uu.mfa,f.code))return sv('Code is not right.');delete uu.mfa;await store.put('user',uu);await SEC.log(store,acct.id,user.email,'Two-step login turned off',clientIp(q));return sv('Two-step login is off.')}
     if(p==='/dashboard/security/signout-others'){const keep=me.session.id;for(const s of await store.list('session',null,500))if(s.uid===user.id&&s.id!==keep)await store.del('session',s.id);await SEC.log(store,acct.id,user.email,'Signed out all other devices',clientIp(q));return sv('Other devices signed out.')}}
+    if(p==='/dashboard/vip'){if(!canW)return deny();const fr=await store.get('account',acct.id);fr.vip_min=Math.max(1,Math.min(1e9,parseFloat(f.vip_min)||1000));await store.put('account',fr);SEC.log(store,acct.id,user.email,'VIP level set to '+fr.vip_min,clientIp(q));return back('customers')}
    if(p.startsWith('/dashboard/payouts/')){const PY=require('./payouts'),fr=await store.get('account',acct.id),sv=async m=>send(200,await view('payouts',{flash:m}));fr.splits=fr.splits||[];
     if(p==='/dashboard/payouts/paid'){if(!can.money)return deny();const b=fr.splits.find(x=>x.id===f.bucket);if(!b||(!isOwner&&b.share!=='team'))return send(404,'Not found');const per=String(f.period||'');const all=await store.list('payment',acct.id,2000);const T=PY.totals(all,per==='all'?'all':'month');const id=rid('po_');if(!(await store.list('payout',acct.id,300)).some(x=>x.bucket===b.id&&x.period===per)){const am={};Object.keys(T).forEach(c=>am[c]=Math.round(T[c]*b.pct/100));await store.put('payout',{id,acct:acct.id,bucket:b.id,period:per,amounts:am,by:user.name||user.email,created:Date.now()})}return go('/dashboard?tab=payouts'+(f.range==='all'?'&range=all':''))}
     if(p==='/dashboard/payouts/unpaid'){if(!can.money)return deny();const x=await store.get('payout',String(f.id||''));if(x&&x.acct===acct.id)await store.del('payout',x.id);return go('/dashboard?tab=payouts')}

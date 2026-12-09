@@ -25,4 +25,7 @@ function panel({user,sessions,audit,cur,flash,pending,codes}){const on=user.mfa&
 <details class=grp open><summary><span class=st2>Two-step login</span>${st}</summary><div class=gbody>${two}</div></details>
 <details class=grp><summary><span class=st2>Signed-in devices</span></summary><div class=gbody>${dev}<form method=post action=/dashboard/security/signout-others style="margin-top:12px"><button class="ghost mini">Sign out all other devices</button></form></div></details>
 <details class=grp><summary><span class=st2>Activity log</span></summary><div class=gbody>${au}</div></details>`}
-module.exports={secret,totpOk,uri,newCodes,useCode,log,panel,hotp,sha};
+// Password check: refuse passwords found in public breaches (HaveIBeenPwned k-anonymity: only the first 5 letters of the hash leave; fails open if offline).
+const COMMON=['password','1234567890','qwertyuiop','iloveyou123','letmein123','welcome123','admin12345'];
+const pwned=async pw=>{try{if(COMMON.some(c=>String(pw).toLowerCase().includes(c)))return true;const h=crypto.createHash('sha1').update(pw).digest('hex').toUpperCase(),r=await fetch('https://api.pwnedpasswords.com/range/'+h.slice(0,5),{headers:{'add-padding':'true'},signal:AbortSignal.timeout(2500)});if(!r.ok)return false;const t=await r.text();return t.split('\n').some(l=>{const[x,n]=l.trim().split(':');return x===h.slice(5)&&+n>0})}catch{return false}};
+module.exports={pwned,secret,totpOk,uri,newCodes,useCode,log,panel,hotp,sha};
