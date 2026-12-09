@@ -118,7 +118,10 @@ img,svg,video{max-width:100%}.app{padding-left:max(16px,env(safe-area-inset-left
 /* menu ALWAYS lives at the bottom, on every screen */
 .tabs{position:fixed!important;left:0;right:0;bottom:0;top:auto!important;z-index:30;margin:0!important;background:#fbfcfbf4;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line);border-bottom:0!important;padding:6px 8px calc(8px + env(safe-area-inset-bottom));justify-content:center;gap:4px}
 .tabs a{border:0!important;margin:0!important;border-radius:11px;flex-direction:column;gap:3px;padding:8px 14px;font-size:12px;justify-content:center}.tabs a.on{background:var(--mist);color:var(--ink)}.tabs a svg{width:22px;height:22px}
-.app{padding-bottom:120px!important}@media(max-width:720px){.tabs{justify-content:stretch}}
+.app{padding-bottom:120px!important}.tabs{width:100%;box-sizing:border-box;justify-content:stretch;gap:clamp(2px,1vw,12px);padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
+.tabs a{flex:1 1 0!important;min-width:0;padding:clamp(6px,1.4vh,12px) 2px;font-size:clamp(10px,2.6vw,14px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tabs a svg{width:clamp(20px,5vw,26px);height:clamp(20px,5vw,26px)}
+@media(min-width:1100px){.tabs a{font-size:14px}.tabs a svg{width:26px;height:26px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .prof>div,.prof h2,.prof p{min-width:0;overflow-wrap:anywhere}.prof{flex-wrap:wrap}
 @media print{.tabs,.gcard,.top{display:none}body{background:#fff}}
