@@ -77,7 +77,7 @@ async function acceptInvite(token,user){const inv=await store.get('invite',token
 async function handler(q,s){
  const proto=(q.headers['x-forwarded-proto']||'http').split(',')[0],host=q.headers['x-forwarded-host']||q.headers.host,secure=proto==='https';
  const BASE=E.BASE_URL||`${proto}://${host}`,u=new URL(q.url,BASE),p=u.pathname.replace(/\/+$/,'')||'/',M=q.method;
- const H={'x-frame-options':'DENY','x-content-type-options':'nosniff','referrer-policy':'same-origin',...(secure?{'strict-transport-security':'max-age=31536000'}:{})};
+ const H={'x-frame-options':'DENY','x-content-type-options':'nosniff','referrer-policy':'same-origin','permissions-policy':'camera=(), microphone=(), geolocation=(), payment=(self "https://secure.nmi.com")','cross-origin-opener-policy':'same-origin','content-security-policy':"base-uri 'none'; object-src 'none'; frame-ancestors 'none'",...(secure?{'strict-transport-security':'max-age=31536000'}:{})};
  const send=(c,t,h={})=>{s.writeHead(c,{'content-type':'text/html; charset=utf-8',...H,...h});s.end(t)},json=(c,o)=>send(c,JSON.stringify(o),{'content-type':'application/json'});
  const go=(loc,h={})=>{s.writeHead(303,{location:loc,...H,...h});s.end()};
  try{
