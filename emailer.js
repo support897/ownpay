@@ -17,7 +17,7 @@ const EVENTS={
  'payment.failed':{label:'Payment did not go through',color:'red',subject:'Your payment did not go through',body:'Hi {{name}},\n\nYour payment of {{amount}} did not go through. No problem. You can try again here:\n{{link}}\n\n{{store}}'},
  'payment.refunded':{label:'Refund sent',color:'blue',subject:'Your refund from {{store}}',body:'Hi {{name}},\n\nWe refunded {{amount}}. Your bank may take a few days to show it.\n\n{{store}}'},
  'invoice.paid':{label:'Membership renewed',color:'purple',subject:'Your membership was renewed',body:'Hi {{name}},\n\nYour membership at {{store}} renewed. We charged {{amount}}.\n\nThank you,\n{{store}}'},
- 'invoice.failed':{label:'Renewal failed',color:'amber',subject:'We could not renew your membership',body:'Hi {{name}},\n\nWe could not charge your card for your membership at {{store}}. We will try again soon. You can update your card with us at any time.\n\n{{store}}'},
+ 'invoice.failed':{label:'Renewal failed',color:'amber',subject:'We could not renew your membership',body:'Hi {{name}},\n\nWe could not charge your card for your membership at {{store}}. We will try again soon. To fix it now, update your card here:\n{{link}}\n\n{{store}}'},
  'subscription.canceled':{label:'Membership ended',color:'red',subject:'Your membership has ended',body:'Hi {{name}},\n\nYour membership at {{store}} has ended. You are always welcome back.\n\n{{store}}'},
  'cart.abandoned':{label:'Abandoned checkout reminder',color:'amber',off:1,delay:1,subject:'You left something behind, {{name}}',body:'Hi {{name}},\n\nYou started a payment of {{amount}} for {{order}} at {{store}} and did not finish. Your checkout is still open:\n{{link}}\n\nNeed help? Just reply to this email.\n\n{{store}}'},
  'subscription.upcoming':{label:'Renewal reminder (3 days before)',color:'purple',off:1,subject:'Your membership renews soon',body:'Hi {{name}},\n\nYour membership at {{store}} renews in 3 days. We will charge {{amount}}.\n\nThank you,\n{{store}}'},
@@ -55,7 +55,7 @@ const tplOf=(a,ev)=>{const d=EVENTS[ev],t=(a.mailtpl&&a.mailtpl[ev])||{};return 
 async function onEvent(store,x,type,BASE,cidOf){try{
  if(!EVENTS[type]||!x||!x.email||x.practice)return;const a=await store.get('account',x.acct);if(!a)return;const t=tplOf(a,type);if(!t.on)return;
  const m=x.merchant?await store.get('merchant',x.merchant):null,name=(m&&m.name)||a.name||'our store',amount=lib.fromMinor?`${(lib.fromMinor(x.amount,x.currency)).toFixed(lib.digits?lib.digits(x.currency):2)} ${x.currency}`:String(x.amount);
- const v={name:x.name||String(x.email).split('@')[0],amount,order:x.order||x.description||'your order',store:name,link:x.id&&x.id.startsWith('pay_')?`${BASE}/pay/${x.id}`:''};
+ const v={name:x.name||String(x.email).split('@')[0],amount,order:x.order||x.description||'your order',store:name,link:x.rescue_link||(x.id&&x.id.startsWith('pay_')?`${BASE}/pay/${x.id}`:'')};
  await send(store,a,{to:x.email,subject:fill(t.subject,v),text:fill(t.body,v),customer:cidOf(x.acct,x.email),event:type,storeName:name,color:(m&&m.brand&&m.brand.color)||undefined})}catch{}}
 async function sweep(store,BASE,cidOf,a){let n=0;try{const now=Date.now(),t=tplOf(a,'cart.abandoned'),u=tplOf(a,'subscription.upcoming');
  if(t.on)for(const x of await store.list('payment',a.id,300)){if(x.status==='pending'&&x.email&&!x.practice&&!x.ab_sent&&now-x.created>Math.max(.25,t.delay)*36e5&&now-x.created<7*864e5){x.ab_sent=now;await store.put('payment',x);await onEvent(store,x,'cart.abandoned',BASE,cidOf);n++}}

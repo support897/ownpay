@@ -49,6 +49,7 @@ async function retryOutbox(now=Date.now()){let n=0;for(const d of await store.li
 // ---- subscriptions we run ourselves (test acquirer). A real bank adapter runs its own renewals. ----
 async function vaultCharge(sb){try{const bk=await bankFor(sb.acct,sb.vault.bank);if(!bk||!bk.ad.chargeVault)return {ok:false};const c=await bk.ad.chargeVault(bk.cfg,sb.vault.id,sb.amount,sb.currency,sb.id+'_'+sb.invoices.length,sb.vault);return {ok:!!c.ok,ref:c.ref}}catch{return {ok:false}}}
 const etok=id=>sha('escrow:'+(E.ENC_KEY||'dev')+id).slice(0,24),tokOk=(id,t)=>{const a=Buffer.from(etok(id)),b=Buffer.from(String(t));return a.length===b.length&&crypto.timingSafeEqual(a,b)};
+let RESCUE=null;
 async function billDue(now=Date.now()){let n=0;
  for(const px of await store.list('payment',null,2000)){if(!px.escrow)continue;let ch=escrow.sync(px,now);if(escrow.due(px,now)){escrow.release(px,'auto',now);ch=true;n++}if(ch)await store.put('payment',px)}
  for(const sb of await store.list('sub',null,1000)){if(sb.status==='canceled'||sb.bank||sb.next>now)continue;
@@ -56,7 +57,7 @@ async function billDue(now=Date.now()){let n=0;
   if(r.ok){sb.invoices.push({at:now,amount:sb.amount,status:'paid',ref:r.ref});sb.tries=0;sb.status='active';sb.next=sb.next+stepMs(sb);await store.put('sub',sb);await hook(sb,'invoice.paid',{subscription:sb.id})}
   else{sb.tries=(sb.tries||0)+1;sb.invoices.push({at:now,amount:sb.amount,status:'failed'});
    if(sb.tries>=MAX_TRIES){sb.status='canceled';await store.put('sub',sb);await hook(sb,'subscription.canceled',{subscription:sb.id,reason:'payment_failed'})}
-   else{sb.status='past_due';sb.next=now+RETRY_MS;await store.put('sub',sb);await hook(sb,'invoice.failed',{subscription:sb.id,attempt:sb.tries})}}}
+   else{sb.status='past_due';sb.next=now+RETRY_MS;try{if(RESCUE)sb.rescue_link=await RESCUE(sb)}catch{}await store.put('sub',sb);await hook(sb,'invoice.failed',{subscription:sb.id,attempt:sb.tries})}}}
  return n}
 
 // ---- auth ----
@@ -162,6 +163,7 @@ async function handler(q,s){
   return false}
  // a gateway said no: if the chain has another gateway, the next time the customer opens the payment page it moves there
  async function declined(x){if(((x.chain||[]).length-1)>(x.ci||0)){x.needs_next=true;await store.put('payment',x);return}x.status='failed';await store.put('payment',x);await hook(x,'payment.failed')}
+ RESCUE=async sb=>{const mer=await store.get('merchant',sb.merchant);if(!mer)return '';const r=await makeSession(mer,{amount:sb.amount,currency:sb.currency,email:sb.email,description:'Update card for membership',order_id:'renewal '+sb.id},E.BASE_URL||'https://velour.money',{noTax:true});return r.code===200?r.body.url:''};
  async function makeSession(mer,b,BASE,opts={}){
   const cur=String(b.currency||'AUD').toUpperCase();if(!lib.CURRENCIES.includes(cur))return {code:400,body:{error:'unsupported currency'}};
   const a0=Math.round(+b.amount),min=Math.max(1,lib.toMinor('0.50',cur));if(!(a0>=min&&a0<=99999999999))return {code:400,body:{error:'amount must be in the currency\'s smallest unit (cents), at least 0.50'}};
@@ -335,6 +337,7 @@ async function handler(q,s){
    const [payments,subs,merchants,mem,invs,customers,links]=await Promise.all([store.list('payment',acct.id),store.list('sub',acct.id),store.list('merchant',acct.id),store.list('member',acct.id),store.list('invite',acct.id),store.list('customer',acct.id),store.list('link',acct.id)]);
    const fresh=await store.get('account',acct.id),banks=(fresh?banksOf(fresh):[]).map(b=>{const ad=adapters.get(b.name);return {id:b.id,name:b.name,label:b.label||(ad&&ad.label)||b.name,mode:b.mode,since:b.since,on:b.on!==false,w:b.w||0,vault:!!(ad&&ad.vaultCapable)}}),routing=(fresh&&fresh.routing)||[],bankInfo=banks.find(b=>b.on)||null;
    customers.sort((a,b)=>(b.last_at||0)-(a.last_at||0));
+   const fs=String(extra.store||'');const F=tab!=='overview'&&fs&&fs!=='all'?fs:'';if(F){for(const [arr,fn] of [[payments,x=>x.merchant===F],[subs,x=>x.merchant===F],[customers,c=>!c.merchants||c.merchants.includes(F)],[links,x=>x.merchant===F]]){const k=arr.filter(fn);arr.length=0;arr.push(...k)}}
    const members=[];for(const mm of mem){const uu=await store.get('user',mm.uid);if(uu)members.push({uid:uu.id,name:uu.name,email:uu.email,role:mm.role,me:uu.id===user.id})}
    const fa=await store.get('account',acct.id);return ui.dash({splits:(fa&&fa.splits)||[],paidouts:tab==='payouts'?await store.list('payout',acct.id,300):[],prange:u.searchParams.get('range')==='all'?'all':'',pickM:extra.pick||u.searchParams.get('pick')||'',tab,user,acct,role,can,canW,isOwner,accounts,payments:payments.map(x=>{if(x.escrow)escrow.sync(x);return x}),subs:subs.map(({token,...r})=>r),merchants:merchants.map(m=>m.shopify?{...m,shopify:{shop:m.shopify.shop,name:m.shopify.name,method:m.shopify.method}}:m),members,invites:invs.filter(i=>i.exp>Date.now()),customers,links,bank:bankInfo,banks,routing,adapters,base:BASE,setup:(fresh&&fresh.setup)||null,hosts:((fresh&&fresh.hosts)||[]).map(h=>({id:h.id,provider:h.provider,who:h.who})),codes:(await store.list('pinv',acct.id)),ai:((fresh&&fresh.ai)||[]).map(c=>({id:c.id,provider:c.provider,label:c.label,model:c.model})),...extra})};
   if(M==='POST'&&p.startsWith('/dashboard/account/')){const f=parse(await readBody(q)),flash=async m=>send(200,await view_('account',{flash:m})),view_=(t,e)=>view(t,e);
