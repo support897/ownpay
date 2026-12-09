@@ -30,9 +30,15 @@ const SYSTEM=`You design calm, luxury online checkout pages and sales funnels fo
 "headline": a short headline for the offer, max 60 characters,
 "bullets": an array of exactly 3 short benefit lines,
 "upsell": one gentle add-on offer line shown after paying,
-"thanks": a short thank-you message for after payment.
+"thanks": a short thank-you message for after payment,
+"font": one of Inter, Cormorant, Playfair, Lora, Poppins, DM_Sans, Montserrat,
+"shape": one of sharp, soft, round,
+"bg": a page background hex color (light or dark that suits the brand),
+"cardbg": the card hex color,
+"ink": the text hex color with strong contrast on the card,
+"btntext": the button text hex color readable on "color".
 Never invent prices, awards, or claims. Plain text only.`;
 function parse(t){const m=String(t).match(/\{[\s\S]*\}/);if(!m)throw new Error('The AI did not reply in the right shape. Press Create again.');let j;try{j=JSON.parse(m[0])}catch{throw new Error('The AI did not reply in the right shape. Press Create again.')}
- const s=(v,n)=>String(v==null?'':v).replace(/[<>]/g,'').trim().slice(0,n);return {color:/^#[0-9a-f]{6}$/i.test(s(j.color,7))?s(j.color,7):'',message:s(j.message,160),button:s(j.button,24),headline:s(j.headline,80),bullets:(Array.isArray(j.bullets)?j.bullets:[]).slice(0,3).map(x=>s(x,100)),upsell:s(j.upsell,160),thanks:s(j.thanks,160)}}
+ const s=(v,n)=>String(v==null?'':v).replace(/[<>]/g,'').trim().slice(0,n);return {color:/^#[0-9a-f]{6}$/i.test(s(j.color,7))?s(j.color,7):'',message:s(j.message,160),button:s(j.button,24),headline:s(j.headline,80),bullets:(Array.isArray(j.bullets)?j.bullets:[]).slice(0,3).map(x=>s(x,100)),upsell:s(j.upsell,160),thanks:s(j.thanks,160),font:s(j.font,12),shape:s(j.shape,8),bg:s(j.bg,7),cardbg:s(j.cardbg,7),ink:s(j.ink,7),btntext:s(j.btntext,7)}}
 async function design(p,key,model,brief){const t=await ask(p,key,model,SYSTEM,'Business and goal: '+String(brief).slice(0,800));return parse(t)}
 module.exports={PROVIDERS,check,design,parse};
